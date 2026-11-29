@@ -1697,6 +1697,16 @@ async def generator_rate_limit(request: Request, key: str = Depends(admin_key)) 
     return {**status(data_dir), "notice": compliance_notice()}
 
 
+def _doctor_mail_cfg(mgr) -> dict:
+    """Live mail settings for internal health probes.
+
+    The dashboard-facing mail_config() deliberately removes cf_api_token and
+    inbox_secret; Config Doctor must still be able to verify them. The result
+    never leaves the server: every doctor check is passed through redact().
+    """
+    return dict(getattr(mgr, "mail_cfg", {})) if mgr else {}
+
+
 @router.get("/admin/dash/doctor")
 async def doctor_get(request: Request, key: str = Depends(admin_key)) -> dict:
     """One-call, secret-safe health check of the whole installation."""
@@ -1704,7 +1714,10 @@ async def doctor_get(request: Request, key: str = Depends(admin_key)) -> dict:
     state = get_state(request)
     pool = await state.pool.snapshot()
     mgr = getattr(state, "generator", None)
-    mail = mgr.mail_config() if mgr and hasattr(mgr, "mail_config") else {}
+    # Doctor needs the live secret values to probe Cloudflare and the inbox;
+    # mail_config() strips them for dashboard display. Nothing from this dict
+    # is returned to the client: every check result goes through redact().
+    mail = _doctor_mail_cfg(mgr)
     custom = {}
     if mgr:
         options = mgr.options()

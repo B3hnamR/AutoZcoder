@@ -204,3 +204,18 @@
 - تا ندیدهام «انجام شد» نمیگویم: تستها را اجرا میکنم و خروجی را میبینم.
 - سورس کاربر مال خودش است؛ در فایلهای اصلیاش جز تغییرات لازم دست نمیزنم.
 - توکن Cloudflare و inbox secret را دوباره در چت نمیآورم.
+
+---
+
+### 2026-11-30 — بازپیکربندی نسخه نصب‌شده توسط اسماعیل
+- نسخه جدید توسط اسماعیل نصب شده بود (`C:\Program Files\Zcode Gateway`)، ولی دادهها در `%LOCALAPPDATA%\ZcodeGateway` میرفتند؛ تنظیمات ایمیل در پوشه قدیمی `Downloads\generator-data` مانده بود و اپ هیچ دامنه/توکانی نمیدید.
+- وضعیت قبل: Doctor `blocked`، Email setup خالی، Pool `0/0`. دلیل اصلی: جابجایی data dir در نسخه نصبی (`installed.flag`) نه خرابی ورکر.
+- اقدام:
+  1. توکن Cloudflare، account id، دامنه `esmailsarhadi.xyz`، inbox URL و secret از فایل قدیمی خوانده شد (مقادیر در چت چاپ نشدند).
+  2. از طریق API داخلی اپ (`/admin/dash/generator/mail/cf-credentials`, `/mail`, `/mail/routing`) دوباره ذخیره شد. چرخش دامنه (`rotate: true`) هم روشن شد تا دامنههای بعدی هم استفاده شوند.
+  3. تست inbox: `ok=true`, HTTP 200. Routing catch-all روی ورکر `zai-mail` هنوز فعال است (چک خواندنی از Cloudflare).
+  4. شش snapshot اکانت از `Downloads\generator-data\results` به فرمت snapshot تبدیل و وارد pool شدند؛ ولی z.ai همه آنها را `ZCode token revoked` اعلام کرد. بنابراین حذف شدند و pool عمداً خالی ماند (آمار دروغین «4 ready» ننویسی).
+- باگ پیدا شده: `mail_config()` توکن/secret را برای UI پاک میکند، ولی Config Doctor همان خروجی پاکشده را چک میکرد → همیشه میگفت «no token saved». فیکس: `_doctor_mail_cfg()` در `api_dash.py` مقادیر زنده داخلی را به Doctor میدهد؛ خروجی Doctor از `redact()` میگذرد. دو تست اضافه شد: 58 passed.
+- exe و Setup دوباره ساخته شدند (v3.0.0). تست ایزوله با `ZGW_DATA_DIR` و پورت 8890 نشان داد Doctor بعد از بارگذاری تنظیمات ایمیل: `cloudflare=ok`, `inbox=ok`, `wrangler=ok`, `mail_rotation=ok`. فقط `pool` و `packages` به دلیل نبود اکانت معتبر و نبود yaml در Python سیستم باقی ماندند.
+- نتوانستم exe را مستقیم در `Program Files` کپی کنم (دسترسی رد شد). نسخه نصبشده قدیمی دوباره راهاندازی شد و تنظیمات ایمیل در آن سالم است؛ برای فیکس Doctor باید Setup جدید اجرا شود: `.local\dist\ZcodeGateway-Setup-3.0.0.exe`.
+- تغییرات uncommitted مال اسماعیل/جلسه دیگری دستنخورده ماندند؛ تنها `api_dash.py` و انتهای فایل تست توسط من تغییر یافتند.
