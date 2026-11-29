@@ -215,3 +215,148 @@ def test_auto_finish_callback_once(tmp_path):
     controller._notify_finish()
     assert len(seen) == 1
     assert seen[0]["status"] == controller.status()["status"]
+
+
+# ---- config doctor ------------------------------------------------------- #
+
+def test_doctor_result_redacts(monkeypatch):
+    from zcode_gateway import config_doctor as cd
+    value = cd.result(False, "error", "cfat_abcdefgh12345678 password: hunter2")
+    assert "cfat_" not in str(value)
+    assert "hunter2" not in str(value)
+
+
+def test_doctor_check_python_ok(monkeypatch):
+    from zcode_gateway import config_doctor as cd
+    monkeypatch.setattr(cd, "_run", lambda *a, **k: (0, "Python 3.13.0"))
+    assert cd.check_python()["ok"] is True
+
+
+def test_doctor_check_python_missing(monkeypatch):
+    from zcode_gateway import config_doctor as cd
+    monkeypatch.setattr(cd, "_run", lambda *a, **k: (127, "not found"))
+    assert cd.check_python()["status"] == "missing"
+
+
+def test_doctor_packages_missing(monkeypatch):
+    from zcode_gateway import config_doctor as cd
+    payload = '{"playwright": true, "ddddocr": false, "cv2": true, "httpx": true, "yaml": true}'
+    monkeypatch.setattr(cd, "_run", lambda *a, **k: (0, payload))
+    value = cd.check_packages()
+    assert value["ok"] is False
+    assert "ddddocr" in value["detail"]
+
+
+def test_doctor_chromium_missing(monkeypatch):
+    from zcode_gateway import config_doctor as cd
+    monkeypatch.setattr(cd, "_run", lambda *a, **k: (1, "ModuleNotFoundError"))
+    value = cd.check_chromium()
+    assert value["fixable"] is True
+
+
+def test_doctor_generator_dir(tmp_path):
+    from zcode_gateway import config_doctor as cd
+    assert cd.check_generator_dir("")["ok"] is False
+    (tmp_path / "main.py").write_text("", encoding="utf-8")
+    assert cd.check_generator_dir(str(tmp_path))["ok"] is True
+
+
+def test_doctor_node_missing(monkeypatch):
+    from zcode_gateway import config_doctor as cd
+    monkeypatch.setattr(cd.shutil, "which", lambda name: None)
+    assert cd.check_node()["status"] == "missing"
+
+
+def test_doctor_wrangler_requires_token():
+    from zcode_gateway import config_doctor as cd
+    value = cd.check_wrangler(False, "")
+    assert value["ok"] is False
+    assert "token" in value["hint"]
+
+
+def test_doctor_cloudflare_scopes(monkeypatch):
+    from zcode_gateway import config_doctor as cd
+    calls = []
+
+    def fake(url, token=""):
+        calls.append(token)
+        if url.endswith("/accounts"):
+            return 200, {"success": True, "result": [{"id": "a"}]}
+        if "/zones" in url:
+            return 200, {"success": True, "result": [{"id": "z"}]}
+        return 200, {"success": True, "result": []}
+
+    monkeypatch.setattr(cd, "_http_json", fake)
+    value = cd.check_cloudflare({"cf_api_token": "cfat_abcdefgh12345678",
+                                 "cf_account_id": "a", "domains": ["example.com"]})
+    assert value["ok"] is True
+    assert len(calls) >= 3
+    assert "cfat_" not in str(value)
+
+
+def test_doctor_cloudflare_missing_scope(monkeypatch):
+    from zcode_gateway import config_doctor as cd
+    monkeypatch.setattr(cd, "_http_json", lambda url, token="": (403, None))
+    value = cd.check_cloudflare({"cf_api_token": "x"})
+    assert value["ok"] is False
+    assert "scope" in value["hint"]
+
+
+def test_doctor_inbox_unauthorized(monkeypatch):
+    from zcode_gateway import config_doctor as cd
+    monkeypatch.setattr(cd, "_http_json", lambda url, token="": (401, None))
+    value = cd.check_inbox({"inbox_url": "https://x.workers.dev/inbox", "inbox_secret": "s"})
+    assert value["status"] == "error"
+    assert "secret" in value["hint"].lower()
+
+
+def test_doctor_pool_summary():
+    from zcode_gateway import config_doctor as cd
+    assert cd.check_pool_summary({"ready": 4, "accounts": 5})["ok"] is True
+    assert cd.check_pool_summary({"ready": 0, "accounts": 1})["fixable"] is True
+
+
+def test_doctor_ai_judge_custom():
+    from zcode_gateway import config_doctor as cd
+    assert cd.check_ai_judge({"url": "https://x/v1", "key_set": True}, None)["ok"] is True
+    assert cd.check_ai_judge({"url": "https://x/v1"}, None)["ok"] is False
+
+
+def test_doctor_run_doctor_uses_checks(monkeypatch):
+    from types import SimpleNamespace
+    from zcode_gateway import config_doctor as cd
+    for name in ("check_python", "check_packages", "check_chromium", "check_generator_dir",
+                 "check_node", "check_wrangler", "check_cloudflare", "check_inbox",
+                 "check_pool_summary", "check_ai_judge"):
+        monkeypatch.setattr(cd, name, lambda *a, **k: cd.result(True, "ok"))
+    state = SimpleNamespace(cfg=SimpleNamespace(generator=SimpleNamespace(
+        python_exe="", zcodeauto_dir="")), generator=None)
+    report = cd.run_doctor(state, {}, {})
+    assert report["overall"] == "ok"
+    assert set(report["checks"]) == {"python", "packages", "chromium", "generator",
+                                      "node", "wrangler", "cloudflare", "inbox",
+                                      "pool", "ai_judge"}
+
+
+def test_doctor_run_doctor_blocked(monkeypatch):
+    from types import SimpleNamespace
+    from zcode_gateway import config_doctor as cd
+    for name in ("check_python", "check_packages", "check_chromium", "check_generator_dir",
+                 "check_node", "check_wrangler", "check_cloudflare", "check_inbox",
+                 "check_pool_summary", "check_ai_judge"):
+        monkeypatch.setattr(cd, name, lambda *a, **k: cd.result(False, "missing"))
+    state = SimpleNamespace(cfg=SimpleNamespace(generator=SimpleNamespace(
+        python_exe="", zcodeauto_dir="")), generator=None)
+    assert cd.run_doctor(state, {}, {})["overall"] == "blocked"
+
+
+# ---- report inventory ---------------------------------------------------- #
+
+def test_list_reports(tmp_path):
+    from zcode_gateway.run_report import list_reports
+    folder = tmp_path / "reports"
+    folder.mkdir()
+    (folder / "run_a.html").write_text("x", encoding="utf-8")
+    rows = list_reports(tmp_path)
+    assert len(rows) == 1
+    assert rows[0]["name"] == "run_a.html"

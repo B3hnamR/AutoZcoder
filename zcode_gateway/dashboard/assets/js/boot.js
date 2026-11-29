@@ -46,6 +46,8 @@ const SECTIONS = [
       load: () => import("./views/logs.js") },
   ]},
   { group: "Configure", items: [
+    { name: "doctor", title: "Config Doctor", icon: "help", poll: 0,
+      load: () => import("./views/doctor.js") },
     { name: "settings", title: "Settings", icon: "settings", poll: 0,
       load: () => import("./views/settings.js") },
     { name: "guide", title: "Guide", icon: "help", poll: 0,
@@ -177,7 +179,7 @@ function wireLogin(onSuccess) {
 
 function wireChrome() {
   const themeBtn = $("#theme-toggle");
-  const paintTheme = () => fill(themeBtn, icon(theme.current() === "dark" ? ICONS.sun : ICONS.moon));
+  const paintTheme = () => fill(themeBtn, icon(theme.isLight() ? ICONS.moon : ICONS.sun));
   themeBtn.addEventListener("click", () => { theme.toggle(); paintTheme(); });
   paintTheme();
 

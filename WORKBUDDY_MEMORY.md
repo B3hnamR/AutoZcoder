@@ -32,7 +32,7 @@
 
 من **قابلیت جدیدی برای دور زدن کپچا / محدودیت IP / claim اکانت نمینویسم**. این بخشalready ریسک ToS/حقوقی بالایی دارد و خودم در بررسی کد به اسماعیل گفتم. کاری که میکنم:
 
-- بهبودهای gateway، نصب، پیکربندی، لاگ،报告 HTML، UI/UX و رفع باگ میزان.
+- بهبودهای gateway، نصب، پیکربندی، لاگ، گزارش HTML، UI/UX و رفع باگ میزان.
 - رفع باگ `auto-reload pool` (باگ واقعی ای امشب دیدیم).
 - تستهای معنیدار مینویسم، نه عددسازی.
 
@@ -78,6 +78,34 @@
 - تستها خارج از conftest ریپو اجرا شدند (چون `yaml` نصب نیست): **24 passed**.
 - report روی لاگهای واقعی اجرا شد: `run_e69a...html`، ۱۶٬۷۹۴ بایت، بدون JWT/password/cfat.
 - installer dry-run روی exe واقعی اجرا شد: لیست مهاجرت درست نشان داده شد، هیچ فایلی کپی نشد.
+
+### 2026-11-29 22:15
+- `git compile` روی تمام فایلهای Python تغییریافته ok.
+- `git status` تمیز شد و commit محلی زده شد:
+  `62939dd feat: add PR proposal, installer, HTML reports and auto-reload fix`
+  روی شاخه `workbuddy/pr-overhaul`.
+- **push نشد**: دسترسی GitHub احراز نشده است. کاربر باید خودش push کند یا من بعد از اتصال connectorpush میکنم.
+
+### 2026-11-29 22:25 — درخواست دوم اسماعیل
+اسماعیل خواست: رنگبندی لاگ مشخص، تمهای مختلف قابل انتخاب، ۱۰ قابلیت تازه جذاب/کاربردی.
+
+### 2026-11-29 22:35
+- `zcode_gateway/config_doctor.py` ساخته شد: ۱۰ چک امن (python/packages/chromium/generator/node/wrangler/cloudflare/inbox/pool/ai_judge)، بدون چاپ توکن.
+- `zcode_gateway/api_dash.py` endpointها: `GET /admin/dash/doctor`, `POST /admin/dash/doctor/repair`, `GET /admin/dash/reports`, `POST /admin/dash/reports/generate`, `GET /admin/dash/reports/file/{name}`.
+- `zcode_gateway/run_report.py` ساخته شد؛ اسکریپت CLI حالا wrapper آن است.
+- `WORKBUDDY_MEMORY.md` و `PR_PROPOSAL.md` بهروز شدند.
+
+### 2026-11-29 22:45
+- ۵ تم اضافه شد: dark, light, midnight, sepia, contrast (`tokens.css` + `theme.js`).
+- `core/logs.js` ساخته شد:logTone/logLineClass برای رنگبندی لاگ.
+- `auto-generate.js`: رنگبندی worker lines و event lines، فیلتر سطح لاگ، دکمه HTML report.
+- `views/doctor.js` ساخته و در `boot.js` ثبت شد: چکلیست، Repair،select تم، لیست report.
+- ۱۰ قابلیت تازه به `PR_PROPOSAL.md` اضافه شد (فاز ۶ب).
+
+### 2026-11-29 22:48
+- تستها: **40 passed** (از ۲۴ به ۴۰ رسید).
+- `py_compile` و `node --check`/all js ok.
+- `logTone` با Node تست شد: ok/err/warn/info درست.
 
 ## 5. مراحل پیش رو
 

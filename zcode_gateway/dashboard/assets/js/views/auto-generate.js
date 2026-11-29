@@ -1,8 +1,9 @@
 import { el, fill, copyText } from "../core/dom.js";
 import { toast } from "../core/toast.js";
-import { api } from "../core/api.js";
+import { api, getKey } from "../core/api.js";
 import { card, button, stateBadge, badge } from "../core/ui.js";
 import { platform } from "../core/caps.js";
+import { logLineClass, logTone } from "../core/logs.js";
 
 const PATH = "/admin/dash/generator/auto";
 const VPN_SOURCES = ["psiphon", "surfshark"];
@@ -62,7 +63,7 @@ function workerCard(w, onStop, onRemove, onDetail) {
         : button({ icon: "eyeOff", title: "Remove from list", variant: "quiet", onClick: () => onRemove(w.name) }),
     ]),
     lines.length
-      ? el("div", { class: "job__log mono" }, lines.map((line) => el("div", { class: "logpane__line", text: line })))
+      ? el("div", { class: "job__log mono" }, lines.map((line) => el("div", { class: logLineClass(line), text: line })))
       : null,
   ]);
 }
@@ -101,6 +102,14 @@ export function createAutoGenerate({ signal } = {}) {
   const logPane = el("div", { class: "logpane mono auto-log", role: "region", tabindex: 0,
     "aria-label": "Auto Generate live session log" });
   const follow = el("input", { type: "checkbox", checked: true });
+  const logFilter = el("select", { class: "select select--sm", "aria-label": "Filter log lines" }, [
+    el("option", { value: "all", text: "All lines" }),
+    el("option", { value: "info", text: "Progress" }),
+    el("option", { value: "ok", text: "Success" }),
+    el("option", { value: "warn", text: "Warnings" }),
+    el("option", { value: "err", text: "Errors" }),
+  ]);
+  logFilter.addEventListener("change", () => applyLogFilter());
   let lastLog = "";
   const copyLog = button({ label: "Copy log", icon: "copy", onClick: async () => {
     const ok = await copyText(lastLog);
@@ -224,6 +233,7 @@ export function createAutoGenerate({ signal } = {}) {
   const resumeButton = button({ label: "Resume", onClick: () => mutate("resume") });
   const stopButton = button({ label: "Stop session", variant: "danger", onClick: () => mutate("stop") });
   const retryButton = button({ label: "Refresh status", onClick: refresh });
+  const reportButton = button({ label: "HTML report", icon: "logs", onClick: openReport });
   const tuning = el("details", { class: "help-details auto-tuning" }, [
     el("summary", { text: "Browser and retry settings" }),
     el("div", { class: "auto-fields" }, [concurrencyField, cooldownField, displayField,
@@ -242,7 +252,8 @@ export function createAutoGenerate({ signal } = {}) {
     if (tuning.contains(event.target)) tuning.open = true;
   }, true);
   const logControls = el("div", { class: "auto-actions auto-log-controls", hidden: true }, [
-    el("label", { class: "checkline" }, [follow, el("span", { text: "Follow latest" })]), copyLog,
+    el("label", { class: "checkline" }, [follow, el("span", { text: "Follow latest" })]),
+    logFilter, copyLog,
   ]);
   const logEmpty = el("p", { class: "auto-note", text: "No session events yet." });
   const clearWorkers = button({ label: "Clear finished", variant: "quiet", onClick: () => clearFinishedWorkers() });
@@ -252,7 +263,7 @@ export function createAutoGenerate({ signal } = {}) {
     form, error, connection,
     el("section", { class: "auto-session", "aria-label": "Auto Generate session" }, [
       el("div", { class: "auto-session-head" }, [state, progress,
-        el("div", { class: "auto-actions" }, [pauseButton, resumeButton, stopButton, retryButton])]),
+        el("div", { class: "auto-actions" }, [pauseButton, resumeButton, stopButton, retryButton, reportButton])]),
       profile, counts, reason, slots,
       el("div", { class: "auto-workers-head" }, [
         el("h3", { class: "auto-subtitle", text: "Attempt workers" }), clearWorkers,
@@ -400,9 +411,10 @@ export function createAutoGenerate({ signal } = {}) {
     if (text !== lastLog || !logPane.children.length) {
       const scroll = logPane.scrollTop;
       fill(logPane, lines.map((line, index) => el("div", {
-        class: "logpane__line" + ((status.events[index].level === "error") ? " logpane__line--err"
-          : status.events[index].level === "warn" ? " logpane__line--warn" : ""), text: line,
+        class: logLineClass(line, status.events[index].level === "error" ? "logpane__line--err" : ""),
+        data: { tone: logTone(line) }, text: line,
       })));
+      applyLogFilter();
       logPane.scrollTop = follow.checked ? logPane.scrollHeight : scroll;
       lastLog = text;
     }
@@ -450,6 +462,33 @@ export function createAutoGenerate({ signal } = {}) {
       healthy = false;
     } finally { busy = ""; if (!disposed) renderControls(); }
   }
+  async function openReport() {
+    try {
+      reportButton.disabled = true;
+      const made = await api.post("/admin/dash/reports/generate", { run_id: runID || "" });
+      const response = await fetch(made.url, {
+        headers: { Authorization: "Bearer " + getKey() }, signal: controller.signal,
+      });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const blob = new Blob([await response.text()], { type: "text/html" });
+      const url = URL.createObjectURL(blob);
+      window.open(url, "_blank", "noopener,noreferrer");
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      toast("HTML report opened", "ok");
+    } catch (exception) {
+      if (exception.name !== "AbortError") showError("Could not open report", exception);
+    } finally {
+      if (!disposed) reportButton.disabled = false;
+    }
+  }
+
+  function applyLogFilter() {
+    const wanted = logFilter.value;
+    for (const line of logPane.children) {
+      line.hidden = wanted !== "all" && (line.dataset.tone || "") !== wanted;
+    }
+  }
+
   async function workerDetail(worker, action) {
     try {
       const result = await api.post(`/admin/dash/generator/workers/details/${action}`,

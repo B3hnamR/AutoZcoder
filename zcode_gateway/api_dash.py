@@ -1671,6 +1671,84 @@ async def generator_mail_test(request: Request, key: str = Depends(admin_key)) -
         return {"ok": False, "error": f"inbox verification failed ({type(exc).__name__}); retry after deployment"}
 
 
+def _generator_data_dir(request: Request) -> Path:
+    """Where the generator keeps logs, reports and its config."""
+    state = get_state(request)
+    mgr = getattr(state, "generator", None)
+    if mgr is not None:
+        value = str(getattr(mgr, "data_dir", "") or "")
+        if value:
+            return Path(value)
+    from .paths import base_dir
+    return base_dir() / "generator-data"
+
+
+@router.get("/admin/dash/doctor")
+async def doctor_get(request: Request, key: str = Depends(admin_key)) -> dict:
+    """One-call, secret-safe health check of the whole installation."""
+    from .config_doctor import run_doctor
+    state = get_state(request)
+    pool = await state.pool.snapshot()
+    mgr = getattr(state, "generator", None)
+    mail = mgr.mail_config() if mgr and hasattr(mgr, "mail_config") else {}
+    custom = {}
+    if mgr:
+        options = mgr.options()
+        custom = {"url": str(options.get("custom_ai_url") or ""),
+                  "key_set": bool(options.get("custom_ai_key_set"))}
+    return await asyncio.to_thread(run_doctor, state, pool, mail, custom)
+
+
+@router.post("/admin/dash/doctor/repair")
+async def doctor_repair(request: Request, body: dict = Body(default={}),
+                        key: str = Depends(admin_key)) -> dict:
+    """Apply only the repairs that are safe and reversible."""
+    check = str((body or {}).get("check") or "all")
+    actions = []
+    if check in ("all", "generator"):
+        try:
+            actions.append({"check": "generator",
+                            "result": await generator_locate_set(request, {}, key)})
+        except HTTPException as exc:
+            actions.append({"check": "generator", "error": str(exc.detail),
+                            "status": exc.status_code})
+    if check in ("all", "pool"):
+        from .api_admin import reload_pool_from_disk
+        actions.append({"check": "pool",
+                        "result": await reload_pool_from_disk(get_state(request))})
+    for item in actions:
+        if "result" not in item and "error" not in item:
+            item["error"] = "check is not automatically repairable; follow its hint"
+    return {"check": check, "actions": actions}
+
+
+@router.get("/admin/dash/reports")
+async def reports_list(request: Request, key: str = Depends(admin_key)) -> dict:
+    from .run_report import list_reports
+    return {"reports": await asyncio.to_thread(list_reports, _generator_data_dir(request))}
+
+
+@router.post("/admin/dash/reports/generate")
+async def reports_generate(request: Request, body: dict = Body(default={}),
+                           key: str = Depends(admin_key)) -> dict:
+    from .run_report import generate
+    path = await asyncio.to_thread(generate, _generator_data_dir(request),
+                                   str((body or {}).get("run_id") or ""))
+    return {"name": path.name, "url": "/admin/dash/reports/file/" + path.name}
+
+
+@router.get("/admin/dash/reports/file/{name}")
+async def reports_file(request: Request, name: str,
+                       key: str = Depends(admin_key)) -> HTMLResponse:
+    import re
+    if not re.fullmatch(r"run_[A-Za-z0-9_-]+\.html", name):
+        raise HTTPException(status_code=400, detail="invalid report name")
+    path = _generator_data_dir(request) / "reports" / name
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="report not found")
+    return HTMLResponse(path.read_text(encoding="utf-8"))
+
+
 @router.get("/admin/dash/generator/status")
 async def generator_status(request: Request, key: str = Depends(admin_key)) -> dict:
     try:

@@ -1009,6 +1009,14 @@
 .logpane__line--err { color: var(--err); }
 .logpane__line--warn { color: var(--warn); }
 .logpane__line--ok { color: var(--ok); }
+.logpane__line--info { color: var(--info); }
+.logpane__line--muted { color: var(--fg-faint); }
+.logpane__line--filter-hidden { display: none; }
+.job__log .logpane__line { padding: 1px 0; border-left: 2px solid transparent; padding-left: 6px; }
+.job__log .logpane__line--err { border-left-color: var(--err); background: color-mix(in srgb, var(--err-bg) 45%, transparent); }
+.job__log .logpane__line--warn { border-left-color: var(--warn); }
+.job__log .logpane__line--ok { border-left-color: var(--ok); }
+.job__log .logpane__line--info { border-left-color: var(--info); }
 
 /* ---- empty / error ---------------------------------------------------- */
 .empty { padding: var(--s-10) var(--s-6); text-align: center; }
@@ -1139,3 +1147,10 @@
 .text-sm { font-size: var(--text-sm); }
 .text-xs { font-size: var(--text-xs); }
 .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---- Config Doctor ---------------------------------------------------- */
+.doctor-wrap { display: grid; gap: var(--s-5); }
+.doctor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--s-4); }
+.doctor-grid .card__desc { color: var(--fg-muted); word-break: break-word; }
+.doctor-summary { padding: var(--s-4); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); }
+.doctor-reports { display: grid; gap: var(--s-2); }
