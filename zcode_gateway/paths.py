@@ -29,6 +29,11 @@ def base_dir() -> Path:
     %LOCALAPPDATA%/ZcodeGateway so a read-only install still works.
     A source checkout uses ignored .local/runtime instead of the source root.
     """
+    override = os.environ.get("ZGW_DATA_DIR", "").strip()
+    if override:
+        base = Path(override).expanduser()
+        base.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return base
     base = app_dir()
     if not getattr(sys, "frozen", False) and (base / ".git").is_dir():
         base = base / ".local" / "runtime"

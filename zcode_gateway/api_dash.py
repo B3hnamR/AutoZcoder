@@ -1484,6 +1484,26 @@ def _generator_for_state(state):
                             proxy_types=GeneratorManager.normalize_proxy_types(
                                 gc.proxy_types, legacy_socks_only=gc.socks_only))
         state.generator = mgr
+
+        # Auto Generate used to leave qualified accounts on disk but invisible
+        # in the dashboard until the user pressed "Reload pool". Re-read the
+        # credential source once a run reaches a terminal state so the pool,
+        # the dashboard and the run counters always agree.
+        def _auto_finish_reload(status_snapshot, state=state):
+            if int(status_snapshot.get("qualified") or 0) <= 0:
+                return
+            try:
+                from .api_admin import reload_pool_from_disk
+                future = asyncio.run_coroutine_threadsafe(
+                    reload_pool_from_disk(state), main_loop)
+                result = future.result(timeout=30)
+                log.info("auto generate: post-run pool reload loaded %s account(s)",
+                         result.get("loaded"))
+            except Exception:
+                log.exception("auto generate: post-run pool reload failed")
+
+        mgr.auto_generate.set_finish_callback(_auto_finish_reload)
+
         # Reconcile receipts after an interrupted registration-before-progress
         # write. Never count arbitrary snapshots without a qualification mark.
         try:

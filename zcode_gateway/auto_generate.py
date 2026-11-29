@@ -8,6 +8,7 @@ this module never discovers or kills processes belonging to another run.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -16,6 +17,8 @@ import threading
 import time
 import uuid
 from collections import deque
+
+log = logging.getLogger(__name__)
 
 
 DEFAULT_CONFIG = {
@@ -140,12 +143,14 @@ class AutoGenerateController:
     Raw worker errors/exceptions are deliberately not persisted or exposed.
     """
 
-    def __init__(self, data_dir, launch, preflight=None):
+    def __init__(self, data_dir, launch, preflight=None, on_finish=None):
         self._config_path = Path(data_dir) / "auto_generate_config.json"
         self._progress_path = Path(data_dir) / "auto_generate_progress.json"
         self._journal_path = Path(data_dir) / "auto_generate_registrations.json"
         self._launch = launch
         self._preflight = preflight
+        self._on_finish = on_finish
+        self._finish_notified_run_id = ""
         self._lock = threading.RLock()
         self._wake = threading.Event()
         self._thread = None
@@ -167,6 +172,22 @@ class AutoGenerateController:
         self._load()
         if self._status == "interrupted":
             self._event("Session interrupted by a gateway restart; Resume is required.", "warn")
+
+    def set_finish_callback(self, callback):
+        """Register a callback invoked once when a run reaches a terminal state."""
+        self._on_finish = callback
+
+    def _notify_finish(self):
+        """Tell the owner that result processing is done, exactly once per run."""
+        callback = self._on_finish
+        run_id = self._run_id
+        if callback is None or not run_id or self._finish_notified_run_id == run_id:
+            return
+        self._finish_notified_run_id = run_id
+        try:
+            callback(self.status())
+        except Exception:
+            log.exception("Auto Generate finish callback failed")
 
     def _event(self, message, level="info", worker=""):
         self._event_seq += 1
@@ -690,6 +711,7 @@ class AutoGenerateController:
                     self._thread = None
             self._stop_handles(handles)
             if finished:
+                self._notify_finish()
                 return
             if launch:
                 attempt_id, config = launch
