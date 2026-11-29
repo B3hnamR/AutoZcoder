@@ -1073,9 +1073,10 @@ cfg_set_generator() { # cfg_set_generator <key> <yaml-value>
 
 # the nine modules the generator imports (generator/requirements.txt)
 _gen_pip() { # _gen_pip <venv python>
-    run_tool_user "$1" -m pip install --disable-pip-version-check playwright opencv-python-headless \
-        Pillow numpy requests urllib3 certifi PySocks \
-        && run_tool_user "$1" -m pip install --disable-pip-version-check ddddocr   # tightest pins: last
+    # version ranges: keep in sync with GEN_PIP_SPECS in zcode_gateway/generator.py
+    run_tool_user "$1" -m pip install --disable-pip-version-check \
+        'playwright>=1.60,<2' 'opencv-python-headless>=4.8,<6' 'Pillow>=10,<14' 'numpy>=1.26,<3' 'requests>=2.31,<3' 'urllib3>=2,<3' 'certifi>=2024.2.2' 'PySocks>=1.7.1,<2' \
+        && run_tool_user "$1" -m pip install --disable-pip-version-check 'ddddocr>=1.5.6,<1.7'   # tightest pins: last
 }
 _gen_verify() { # _gen_verify <venv python>
     run_tool_user "$1" - <<'PY'

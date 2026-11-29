@@ -287,7 +287,7 @@ def test_email_setup_is_one_action_with_independent_readiness_checks():
     setup = mail[mail.index("async function deploy("):mail.index("async function autoRoute(")]
     assert 'api.post("/admin/dash/generator/mail", {' in setup
     assert 'api.post("/admin/dash/generator/mail/deploy", {' in setup
-    assert "cf_token: token, cf_account_id: account" in setup
+    assert "...creds, cf_account_id: account" in setup
     assert "rememberRouting(r.routing)" in setup
     routing_handler = mail[mail.index("async function autoRoute("):mail.index("function keepRouting(")]
     assert "replaceExisting = false" in routing_handler

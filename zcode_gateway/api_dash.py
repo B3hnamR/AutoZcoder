@@ -1603,7 +1603,8 @@ async def generator_mail_cf_credentials(request: Request, body: dict = Body(defa
     body = body if isinstance(body, dict) else {}
     res = await asyncio.to_thread(
         mgr.save_cf_credentials, str(body.get("cf_token") or ""),
-        str(body.get("cf_account_id") or ""), bool(body.get("clear")))
+        str(body.get("cf_account_id") or ""), bool(body.get("clear")),
+        str(body.get("cf_global_key") or ""), str(body.get("cf_email") or ""))
     res["config"] = mgr.mail_config()
     return res
 
@@ -1634,7 +1635,8 @@ async def generator_mail_deploy(request: Request, body: dict = Body(default={}),
         body = body if isinstance(body, dict) else {}
         result = await asyncio.to_thread(
             mgr.deploy_worker, progress,
-            str(body.get("cf_token") or ""), str(body.get("cf_account_id") or ""))
+            str(body.get("cf_token") or ""), str(body.get("cf_account_id") or ""),
+            str(body.get("cf_global_key") or ""), str(body.get("cf_email") or ""))
     except Exception as exc:
         result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
     result["steps"] = log_lines

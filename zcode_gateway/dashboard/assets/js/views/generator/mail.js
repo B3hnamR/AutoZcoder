@@ -33,7 +33,24 @@ export function createMailCard() {
     deferred: new Set(),
     advancedOpen: false,
     testing: false,
+    auth: "token",            // "token" (scoped API token) | "global" (Global API key)
+    authChosen: false,
   };
+
+  // What the selected sign-in method sends. Empty fields keep the saved value.
+  function credentialBody() {
+    if (state.auth === "global") {
+      return { cf_global_key: fields.globalKey.value.trim(), cf_email: fields.cfEmail.value.trim() };
+    }
+    return { cf_token: fields.token.value.trim() };
+  }
+
+  // Clear only what was actually sent: a value typed while the request was in
+  // flight is a newer, unsaved entry and must survive.
+  function clearCredentialFields(sent) {
+    if (fields.token.value.trim() === (sent.cf_token || "")) fields.token.value = "";
+    if (fields.globalKey.value.trim() === (sent.cf_global_key || "")) fields.globalKey.value = "";
+  }
 
   const body = el("div", { class: "stack" });
   const node = card({
@@ -167,8 +184,12 @@ export function createMailCard() {
     if (state.deploying || state.testing) return;
     const domains = fields.domains.value.trim();
     const added = domains.split(/[,\s]+/).filter(Boolean).map(d => d.toLowerCase().replace(/^@/, ""));
-    const token = fields.token.value.trim();
     const account = fields.account.value.trim();
+    const creds = credentialBody();
+    if (state.auth === "global" && creds.cf_global_key && !creds.cf_email) {
+      toast("Enter the email of the Cloudflare account that owns the Global API key", "warn");
+      return;
+    }
 
     state.deploying = true;
     state.message = "Setting up email…";
@@ -193,14 +214,14 @@ export function createMailCard() {
         fields.domains.value = "";
       }
       const r = await api.post("/admin/dash/generator/mail/deploy", {
-        cf_token: token, cf_account_id: account,
+        ...creds, cf_account_id: account,
       });
       state.log = (r.steps || []).join("\n");
       rememberRouting(r.routing);
       if (r.ok) {
         toast(r.ready ? "Email setup complete" : "Worker deployed; review routing and inbox readiness",
               r.ready ? "ok" : "warn");
-        fields.token.value = "";
+        clearCredentialFields(creds);
         state.message = r.ready ? "" : "Worker deployed; email setup still needs attention.";
       } else {
         state.message = r.error || "Setup did not finish.";
@@ -257,15 +278,15 @@ export function createMailCard() {
   }
 
   async function saveToken() {
-    const token = fields.token.value.trim();
+    const creds = credentialBody();
     const account = fields.account.value.trim();
-    if (!token && !account) { toast("Enter a token first", "warn"); return; }
+    if (!creds.cf_token && !creds.cf_global_key && !account) { toast("Enter a token or key first", "warn"); return; }
     try {
-      const r = await api.post("/admin/dash/generator/mail/cf-credentials", { cf_token: token, cf_account_id: account });
+      const r = await api.post("/admin/dash/generator/mail/cf-credentials", { ...creds, cf_account_id: account });
       if (!r || r.saved === false || (!r.ok && r.saved !== true)) {
         throw new Error(r?.error || "Token was not saved.");
       }
-      if (fields.token.value.trim() === token) fields.token.value = "";
+      clearCredentialFields(creds);
       const unverified = !r.ok || r.verified === false;
       state.message = unverified
         ? (r.error || "Token saved, but Cloudflare verification is pending. Retry verification before setup.")
@@ -373,10 +394,42 @@ export function createMailCard() {
       autocapitalize: "none", placeholder: "example.com, another-domain.com",
     }),
     token: el("input", { class: "input", id: "mail-cf-token", type: "password", autocomplete: "off" }),
+    globalKey: el("input", { class: "input", id: "mail-cf-global-key", type: "password", autocomplete: "off" }),
+    cfEmail: el("input", { class: "input", id: "mail-cf-email", type: "email", autocomplete: "off",
+                           placeholder: "you@example.com" }),
     account: el("input", { class: "input", id: "mail-cf-account", type: "text", autocomplete: "off" }),
     inboxUrl: el("input", { class: "input input--mono", id: "mail-inbox-url", type: "text" }),
     inboxSecret: el("input", { class: "input", id: "mail-inbox-secret", type: "password", autocomplete: "off" }),
   };
+
+  const authInputs = {};
+  const authChoice = el("div", { class: "row", role: "radiogroup", "aria-label": "Cloudflare sign-in method" },
+    [["token", "API token (recommended)"], ["global", "Global API key"]].map(([value, label]) => {
+      const input = el("input", { type: "radio", name: "mail-cf-auth", value, checked: value === state.auth });
+      input.addEventListener("change", () => { if (input.checked) { state.authChosen = true; setAuth(value); } });
+      authInputs[value] = input;
+      return el("label", { class: "chip" }, [input, el("span", { text: label })]);
+    }));
+  const tokenPanel = el("div", { class: "stack--tight" });
+  const globalPanel = el("div", { class: "stack--tight", hidden: true }, [
+    el("div", { class: "field" }, [
+      el("label", { class: "field__label", for: "mail-cf-email", text: "Cloudflare account email" }),
+      fields.cfEmail,
+    ]),
+    el("div", { class: "field" }, [
+      el("label", { class: "field__label", for: "mail-cf-global-key", text: "Global API key" }),
+      fields.globalKey,
+      el("div", { class: "field__help", text:
+        "Cloudflare > My Profile > API keys > Global API key > View. It has full access to your whole Cloudflare account, so only use it on a server you trust. An API token with just the permissions it needs is safer." }),
+    ]),
+  ]);
+
+  function setAuth(value) {
+    state.auth = value;
+    authInputs[value].checked = true;
+    tokenPanel.hidden = value !== "token";
+    globalPanel.hidden = value !== "global";
+  }
 
   const statusLine = el("div", { class: "text-sm", role: "status" });
   const statusError = el("p", { class: "field__error", role: "alert", hidden: true });
@@ -428,10 +481,17 @@ export function createMailCard() {
     messageLine.textContent = state.message;
     messageLine.hidden = !state.message;
 
+    if (!state.authChosen && m.cf_auth) { state.authChosen = true; setAuth(m.cf_auth); }
+    fields.globalKey.placeholder = m.cf_global_key_set
+      ? "Key saved; leave empty to keep it" : "37-character Global API key";
+    if (m.cf_email && document.activeElement !== fields.cfEmail && !fields.cfEmail.value) {
+      fields.cfEmail.value = m.cf_email;
+    }
     fields.token.placeholder = m.cf_token_set
       ? "Token saved; leave empty to keep it" : "Paste your Cloudflare API token";
-    tokenNote.textContent = m.cf_token_set ? "API token saved. You do not need to enter it again." : "";
-    tokenNote.hidden = !m.cf_token_set;
+    tokenNote.textContent = m.cf_token_set ? "API token saved. You do not need to enter it again."
+      : m.cf_global_key_set ? "Global API key saved. You do not need to enter it again." : "";
+    tokenNote.hidden = !(m.cf_token_set || m.cf_global_key_set);
 
     fields.account.placeholder = m.cf_account_id
       ? "Account saved; leave empty to keep it" : "Only needed if your token sees several accounts";
@@ -443,7 +503,7 @@ export function createMailCard() {
       fields.inboxUrl.defaultValue = fields.inboxUrl.value;
     }
 
-    fill(clearBtnSlot, m.cf_token_set
+    fill(clearBtnSlot, (m.cf_token_set || m.cf_global_key_set)
       ? button({ label: "Remove saved token", variant: "quiet", onClick: clearToken })
       : null);
 
@@ -468,6 +528,13 @@ export function createMailCard() {
   }
 
   function build() {
+    fill(tokenPanel, [
+      el("div", { class: "field" }, [
+        el("label", { class: "field__label", for: "mail-cf-token", text: "Cloudflare API token" }),
+        fields.token,
+      ]),
+      tokenHelp(),
+    ]);
     fill(body, [
       el("div", { class: "mail-overview stack--tight" }, [
         el("div", { class: "row" }, [statusLine, testBtn]), routingBox, rotateField, inboxLine,
@@ -481,11 +548,12 @@ export function createMailCard() {
         el("div", { class: "field__help", text: "Separate domains with commas or new lines." }),
       ]),
       el("div", { class: "field" }, [
-        el("label", { class: "field__label", for: "mail-cf-token", text: "Cloudflare API token" }),
-        fields.token,
-        tokenNote,
+        el("span", { class: "field__label", text: "Cloudflare sign-in" }),
+        authChoice,
       ]),
-      tokenHelp(),
+      tokenPanel,
+      globalPanel,
+      tokenNote,
       el("div", { class: "row" }, [
         deployBtn,
         el("span", { class: "field__help", text: "First setup takes 1–2 minutes. Retries reuse the saved worker." }),
