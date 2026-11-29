@@ -207,6 +207,18 @@ def check_inbox(mail_cfg: dict) -> dict:
                   "Check the worker URL ends in /inbox")
 
 
+def check_domain_rotation(mail_cfg: dict) -> dict:
+    cfg = mail_cfg or {}
+    domains = [str(d).strip().lower() for d in (cfg.get("domains") or []) if str(d).strip()]
+    if len(domains) < 2:
+        return result(True, "ok", "one domain configured")
+    if cfg.get("rotate") is True:
+        return result(True, "ok", "using " + ", ".join(domains))
+    return result(False, "warn", "only the active domain receives signups",
+                  "Email setup > turn on 'Rotate signups across all routed domains'",
+                  fixable=True)
+
+
 def check_pool_summary(pool_snapshot: dict | None) -> dict:
     snap = pool_snapshot or {}
     ready = int(snap.get("ready") or 0)
@@ -256,6 +268,7 @@ def run_doctor(state, pool_snapshot: dict | None = None,
                                    str(data_dir)),
         "cloudflare": check_cloudflare(mail_cfg),
         "inbox": check_inbox(mail_cfg),
+        "mail_rotation": check_domain_rotation(mail_cfg),
         "pool": check_pool_summary(pool_snapshot),
         "ai_judge": check_ai_judge(custom_judge, pool_snapshot),
     }

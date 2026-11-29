@@ -19,6 +19,7 @@ const LABELS = {
   wrangler: "Wrangler / Cloudflare credentials",
   cloudflare: "Cloudflare token & routing",
   inbox: "Verification inbox",
+  mail_rotation: "Domain rotation",
   pool: "Account pool",
   ai_judge: "AI judge for captcha",
 };
@@ -139,6 +140,7 @@ export function mount({ root, signal }) {
     el("div", { class: "doctor-wrap" }, [
       el("h2", { class: "auto-subtitle", text: "Config Doctor" }),
       el("p", { class: "auto-note", text: "From the log you sent: German locale and a small browser fingerprint were fine; the blockers were captcha timeouts and an IP rate limit. These checks tell you what is ready right now." }),
+      el("p", { class: "auto-note text-sm", text: "ساخت انبوه اکانت و دور زدن محدودیتها بر خلاف قوانین سرویسدهنده است." }),
       busy, summary, checks, appearance,
       card({ title: "HTML reports", desc: "Redacted, printable, safe to share.",
              actions: [reportGenerate], body: reportBox }),

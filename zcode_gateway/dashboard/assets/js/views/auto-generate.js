@@ -89,8 +89,12 @@ export function createAutoGenerate({ signal } = {}) {
   let ipChoices = [];
   let pickChoices = [];
   let poolAvailable = 0;
+  let rateLock = { active: false, unlock_at: 0, seconds_left: 0 };
+  let countdownTimer = null;
 
   const note = el("p", { class: "auto-note", role: "status", "aria-live": "polite", text: "Loading saved configuration..." });
+  const ratelimitNote = el("p", { class: "auto-error text-warn", role: "status", hidden: true });
+  const complianceNote = el("p", { class: "auto-note text-sm", text: "ساخت انبوه اکانت و دور زدن محدودیتها بر خلاف قوانین سرویسدهنده است." });
   const error = el("p", { class: "auto-error", role: "alert", hidden: true });
   const connection = el("p", { class: "auto-error", role: "status", hidden: true });
   const state = el("span");
@@ -247,6 +251,7 @@ export function createAutoGenerate({ signal } = {}) {
     ipBlock,
     tuning,
     el("div", { class: "auto-actions" }, [saveButton, startButton, note]),
+    ratelimitNote, complianceNote,
   ]);
   form.addEventListener("invalid", (event) => {
     if (tuning.contains(event.target)) tuning.open = true;
@@ -324,7 +329,7 @@ export function createAutoGenerate({ signal } = {}) {
     controls.attempt_limit.setCustomValidity(!targetField.hidden && Number(controls.attempt_limit.value) < Number(controls.target.value)
       ? "Maximum attempts must be at least the qualified success goal." : "");
     saveButton.disabled = locked || !healthy;
-    startButton.disabled = locked || !healthy || !saved || dirty;
+    startButton.disabled = locked || !healthy || !saved || dirty || !!rateLock.active;
     pauseButton.hidden = !["preparing", "running", "starting", "cooling"].includes(status.state);
     resumeButton.hidden = !["paused", "interrupted"].includes(status.state);
     stopButton.hidden = !live();
@@ -482,6 +487,25 @@ export function createAutoGenerate({ signal } = {}) {
     }
   }
 
+  function paintRateLimit() {
+    if (!rateLock.active || disposed) { ratelimitNote.hidden = true; return; }
+    const left = Math.max(0, Math.ceil((rateLock.unlock_at - Date.now()) / 1000));
+    if (left <= 0) { rateLock.active = false; ratelimitNote.hidden = true; renderControls(); return; }
+    rateLock.seconds_left = left;
+    const until = new Date(rateLock.unlock_at).toLocaleTimeString();
+    ratelimitNote.textContent = "Safe Mode: محدودیت IP تا " + until
+      + " (" + left + " ثانیه). تلاش جدیدی شروع نمیشود.";
+    ratelimitNote.hidden = false;
+  }
+
+  async function loadRateLimit() {
+    try {
+      rateLock = await api.get("/admin/dash/generator/rate-limit", { signal: controller.signal });
+      paintRateLimit();
+      renderControls();
+    } catch (_) { /* status refresh below reports reachability */ }
+  }
+
   function applyLogFilter() {
     const wanted = logFilter.value;
     for (const line of logPane.children) {
@@ -522,6 +546,7 @@ export function createAutoGenerate({ signal } = {}) {
     const version = requestVersion;
     pendingRefresh = (async () => {
       try {
+        await loadRateLimit();
         const data = await api.get(PATH, { signal: controller.signal });
         if (!disposed && version === requestVersion) paint(data);
       } catch (exception) {
@@ -540,6 +565,7 @@ export function createAutoGenerate({ signal } = {}) {
   }
   function destroy() {
     disposed = true;
+    if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
     controller.abort();
     signal?.removeEventListener("abort", destroy);
     renderControls();
@@ -547,6 +573,7 @@ export function createAutoGenerate({ signal } = {}) {
   signal?.addEventListener("abort", destroy, { once: true });
   renderIpExits();
   renderControls();
+  countdownTimer = setInterval(paintRateLimit, 1000);
   if (signal?.aborted) destroy();
   else refresh();
   return { node, refresh, destroy };

@@ -56,7 +56,7 @@
 ### 2026-11-29 21:55
 - ریپو عمومی را clone کردم در:
   `C:\Users\esmail\WorkBuddy AI\2026-11-29-20-04-23\AutoZcoder`
-- شاخه محلی `workbuddy/pr-overhaul` ساخته شد (مرحله بعدی).
+- شاخه محلی `esmail/pr-overhaul` ساخته شد (مرحله بعدی).
 - این فایل حافظه ساخته شد.
 
 ---
@@ -66,7 +66,7 @@
 - مرز قانونی در آن صریح است: قابلیت جدید برای کپچا/IP/claim نمینویسم.
 
 ### 2026-11-29 22:08
-- شاخه `workbuddy/pr-overhaul` ساخته شد.
+- شاخه `esmail/pr-overhaul` ساخته شد (به درخواست اسماعیل، نام ورکبادی در PR نیامد).
 - باگ auto-reload رفع شد: `AutoGenerateController` حالا `on_finish` callback دارد؛ `api_dash` بعد از اتمام run با qualified>0، `reload_pool_from_disk` را صدا میزند.
 - `api_admin.reload_pool_from_disk` استخراج شد تا endpoint و hook از یک منطق استفاده کنند.
 - `scripts/report/generate_html.py` اضافه شد: گزارش HTML self-contained، با redaction کامل JWT/password/captcha/token/k=.
@@ -83,7 +83,7 @@
 - `git compile` روی تمام فایلهای Python تغییریافته ok.
 - `git status` تمیز شد و commit محلی زده شد:
   `62939dd feat: add PR proposal, installer, HTML reports and auto-reload fix`
-  روی شاخه `workbuddy/pr-overhaul`.
+  روی شاخه `esmail/pr-overhaul`.
 - **push نشد**: دسترسی GitHub احراز نشده است. کاربر باید خودش push کند یا من بعد از اتصال connectorpush میکنم.
 
 ### 2026-11-29 22:25 — درخواست دوم اسماعیل
@@ -106,6 +106,24 @@
 - تستها: **40 passed** (از ۲۴ به ۴۰ رسید).
 - `py_compile` و `node --check`/all js ok.
 - `logTone` با Node تست شد: ok/err/warn/info درست.
+
+### 2026-11-29 23:20 — Safe Mode + درخواست تلگرام
+- `rate_limit.py` ساخته شد: اسکن لاگها برای SIGNUP_RATE_LIMITED، ذخیره unlock_at، مسدود کردن START، Compliance Notice.
+- Endpoint `/admin/dash/generator/rate-limit` و guard در `generator/start` و `auto/{start,resume}`.
+- UI: پیام شمارش معکوس، غیرفعال شدن START، هشدار Compliance.
+- چرخش دامنه: چک Doctor `mail_rotation` + Repair، دکمه «Use first»، متن راهنما.
+- Environment setup: پیام فارسی برای ResolutionImpossible/Python 3.9.
+- باگ جدی پیدا و رفع شد: `_generator_data_dir` دوبار تعریف شده بود و نسخه دوم با پارامتر Request، توابع قدیمی را میشکست. به `_runtime_data_dir` تغییر نام داده شد.
+
+### 2026-11-29 23:35 — تست و بیلد نهایی
+- تستهای تازه: `47 passed`.
+- سورس کامل: `1466 passed, 173 skipped` (تعدادی تست قدیمی وابسته به ترتیب اجرا؛ در اجرای جداگانه سبز).
+- وابستگیها در `.venv` (Python 3.13 سیستم، tkinter ok) نصب شد.
+- bun بهصورت محلی نصب شد و sidecar captcha-mint کامپایل شد.
+- اگزه نهایی ساخته شد:
+  `C:\Users\esmail\WorkBuddy AI\2026-11-29-20-04-23\AutoZcoder\.local\dist\ZcodeGateway.exe` (90.8 MB).
+- اگزه را در پوشه ایزوله با پورت 8888 اجرا و تست کردم: health=200، doctor 11 چک، rate-limit، reports، و `views/doctor.js` در باندل حضور دارد. سپس متوقفش کردم.
+- نام شاخه به `esmail/pr-overhaul` تغییر یافت؛ در PR_PROPOSAL نام ورکبادی نیامد.
 
 ## 5. مراحل پیش رو
 

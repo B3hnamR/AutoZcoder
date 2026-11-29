@@ -1490,6 +1490,11 @@ def _generator_for_state(state):
         # credential source once a run reaches a terminal state so the pool,
         # the dashboard and the run counters always agree.
         def _auto_finish_reload(status_snapshot, state=state):
+            try:
+                from .rate_limit import scan as scan_rate_limit
+                scan_rate_limit(data_dir)
+            except Exception:
+                log.exception("auto generate: rate-limit scan failed")
             if int(status_snapshot.get("qualified") or 0) <= 0:
                 return
             try:
@@ -1671,7 +1676,7 @@ async def generator_mail_test(request: Request, key: str = Depends(admin_key)) -
         return {"ok": False, "error": f"inbox verification failed ({type(exc).__name__}); retry after deployment"}
 
 
-def _generator_data_dir(request: Request) -> Path:
+def _runtime_data_dir(request: Request) -> Path:
     """Where the generator keeps logs, reports and its config."""
     state = get_state(request)
     mgr = getattr(state, "generator", None)
@@ -1681,6 +1686,15 @@ def _generator_data_dir(request: Request) -> Path:
             return Path(value)
     from .paths import base_dir
     return base_dir() / "generator-data"
+
+
+@router.get("/admin/dash/generator/rate-limit")
+async def generator_rate_limit(request: Request, key: str = Depends(admin_key)) -> dict:
+    """Safe Mode: whether a recent IP rate-limit blocks new attempts."""
+    from .rate_limit import compliance_notice, scan, status
+    data_dir = _runtime_data_dir(request)
+    scan(data_dir)
+    return {**status(data_dir), "notice": compliance_notice()}
 
 
 @router.get("/admin/dash/doctor")
@@ -1712,6 +1726,14 @@ async def doctor_repair(request: Request, body: dict = Body(default={}),
         except HTTPException as exc:
             actions.append({"check": "generator", "error": str(exc.detail),
                             "status": exc.status_code})
+    if check in ("all", "mail_rotation"):
+        try:
+            actions.append({"check": "mail_rotation",
+                            "result": await generator_mail_set(
+                                request, {"rotate": True}, key)})
+        except HTTPException as exc:
+            actions.append({"check": "mail_rotation", "error": str(exc.detail),
+                            "status": exc.status_code})
     if check in ("all", "pool"):
         from .api_admin import reload_pool_from_disk
         actions.append({"check": "pool",
@@ -1725,14 +1747,14 @@ async def doctor_repair(request: Request, body: dict = Body(default={}),
 @router.get("/admin/dash/reports")
 async def reports_list(request: Request, key: str = Depends(admin_key)) -> dict:
     from .run_report import list_reports
-    return {"reports": await asyncio.to_thread(list_reports, _generator_data_dir(request))}
+    return {"reports": await asyncio.to_thread(list_reports, _runtime_data_dir(request))}
 
 
 @router.post("/admin/dash/reports/generate")
 async def reports_generate(request: Request, body: dict = Body(default={}),
                            key: str = Depends(admin_key)) -> dict:
     from .run_report import generate
-    path = await asyncio.to_thread(generate, _generator_data_dir(request),
+    path = await asyncio.to_thread(generate, _runtime_data_dir(request),
                                    str((body or {}).get("run_id") or ""))
     return {"name": path.name, "url": "/admin/dash/reports/file/" + path.name}
 
@@ -1743,7 +1765,7 @@ async def reports_file(request: Request, name: str,
     import re
     if not re.fullmatch(r"run_[A-Za-z0-9_-]+\.html", name):
         raise HTTPException(status_code=400, detail="invalid report name")
-    path = _generator_data_dir(request) / "reports" / name
+    path = _runtime_data_dir(request) / "reports" / name
     if not path.is_file():
         raise HTTPException(status_code=404, detail="report not found")
     return HTMLResponse(path.read_text(encoding="utf-8"))
@@ -1860,6 +1882,8 @@ async def generator_start(request: Request, body: dict = Body(default={}),
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail="count must be an integer") from None
     count = max(1, min(count, 10))
+    from .rate_limit import guard
+    guard(_runtime_data_dir(request))
     mgr = _generator(request)
 
     def _emit(line: str) -> None:
@@ -1907,6 +1931,9 @@ async def auto_generate_save(request: Request, body: dict = Body(...), key: str 
 async def auto_generate_action(request: Request, action: str, key: str = Depends(admin_key)) -> dict:
     if action not in ("start", "pause", "resume", "stop"):
         raise HTTPException(404, "Unknown Auto Generate action")
+    if action in ("start", "resume"):
+        from .rate_limit import guard
+        guard(_runtime_data_dir(request))
     manager = _generator(request)
     controller = manager.auto_generate
     try:

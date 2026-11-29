@@ -91,6 +91,9 @@ export function createMailCard() {
       multi && !m.rotate && !isActive
         ? button({ label: "Use for signups", disabled: state.deploying,
                    onClick: () => setActive(domain) })
+        : multi && m.rotate && !isActive
+        ? button({ label: "Use first", variant: "quiet", disabled: state.deploying,
+                   onClick: () => setActive(domain) })
         : null,
       review && deferred
         ? button({ label: "Review change", disabled: state.deploying,
@@ -396,7 +399,7 @@ export function createMailCard() {
       el("span", { class: "text-sm", text: "Rotate signups across all routed domains" }),
     ]),
     el("div", { class: "field__help", text:
-      "Each signup picks a random domain whose routing is configured. Domains still pending are skipped." }),
+      "Each signup picks a random domain whose routing is configured. Domains still pending are skipped. Turn this OFF to pin one domain; 'Use first' only changes which domain starts the rotation." }),
   ]);
 
   const deployBtn = button({ label: "Set up email", variant: "primary", onClick: deploy });

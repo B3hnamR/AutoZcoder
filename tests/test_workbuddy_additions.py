@@ -327,7 +327,7 @@ def test_doctor_run_doctor_uses_checks(monkeypatch):
     from zcode_gateway import config_doctor as cd
     for name in ("check_python", "check_packages", "check_chromium", "check_generator_dir",
                  "check_node", "check_wrangler", "check_cloudflare", "check_inbox",
-                 "check_pool_summary", "check_ai_judge"):
+                 "check_domain_rotation", "check_pool_summary", "check_ai_judge"):
         monkeypatch.setattr(cd, name, lambda *a, **k: cd.result(True, "ok"))
     state = SimpleNamespace(cfg=SimpleNamespace(generator=SimpleNamespace(
         python_exe="", zcodeauto_dir="")), generator=None)
@@ -335,7 +335,7 @@ def test_doctor_run_doctor_uses_checks(monkeypatch):
     assert report["overall"] == "ok"
     assert set(report["checks"]) == {"python", "packages", "chromium", "generator",
                                       "node", "wrangler", "cloudflare", "inbox",
-                                      "pool", "ai_judge"}
+                                      "mail_rotation", "pool", "ai_judge"}
 
 
 def test_doctor_run_doctor_blocked(monkeypatch):
@@ -343,7 +343,7 @@ def test_doctor_run_doctor_blocked(monkeypatch):
     from zcode_gateway import config_doctor as cd
     for name in ("check_python", "check_packages", "check_chromium", "check_generator_dir",
                  "check_node", "check_wrangler", "check_cloudflare", "check_inbox",
-                 "check_pool_summary", "check_ai_judge"):
+                 "check_domain_rotation", "check_pool_summary", "check_ai_judge"):
         monkeypatch.setattr(cd, name, lambda *a, **k: cd.result(False, "missing"))
     state = SimpleNamespace(cfg=SimpleNamespace(generator=SimpleNamespace(
         python_exe="", zcodeauto_dir="")), generator=None)
@@ -360,3 +360,65 @@ def test_list_reports(tmp_path):
     rows = list_reports(tmp_path)
     assert len(rows) == 1
     assert rows[0]["name"] == "run_a.html"
+
+
+# ---- safe mode ----------------------------------------------------------- #
+
+def test_rate_limit_scan_and_guard(tmp_path):
+    from zcode_gateway import rate_limit
+    logs = tmp_path / "logs" / "workers"
+    logs.mkdir(parents=True)
+    log = logs / "auto-abc.log"
+    log.write_text('finish_signup status=429 {"code":"SIGNUP_RATE_LIMITED",'
+                   '"retry_after_seconds":3600,"scope":"signup:ip"}', encoding="utf-8")
+    state = rate_limit.scan(tmp_path)
+    assert state["active"] is True
+    assert state["scope"] == "signup:ip"
+    assert state["source"] == "auto-abc.log"
+    try:
+        rate_limit.guard(tmp_path)
+    except RuntimeError as exc:
+        assert "rate limit" in str(exc)
+    else:
+        raise AssertionError("guard should block while locked")
+
+
+def test_rate_limit_expired_allows(tmp_path):
+    from zcode_gateway import rate_limit
+    (tmp_path / rate_limit.STATE_FILE).write_text(
+        '{"unlock_at": 1, "scope": "signup:ip", "retry_after_seconds": 1}', encoding="utf-8")
+    state = rate_limit.status(tmp_path)
+    assert state["active"] is False
+    rate_limit.guard(tmp_path)
+
+
+def test_rate_limit_no_logs(tmp_path):
+    from zcode_gateway import rate_limit
+    assert rate_limit.scan(tmp_path)["active"] is False
+
+
+def test_compliance_notice():
+    from zcode_gateway.rate_limit import compliance_notice
+    assert "terms" in compliance_notice()
+
+
+# ---- domain rotation ----------------------------------------------------- #
+
+def test_doctor_domain_rotation_off():
+    from zcode_gateway.config_doctor import check_domain_rotation
+    value = check_domain_rotation({"domains": ["a.test", "b.test"], "rotate": False})
+    assert value["ok"] is False
+    assert value["fixable"] is True
+    assert "Rotate" in value["hint"]
+
+
+def test_doctor_domain_rotation_on():
+    from zcode_gateway.config_doctor import check_domain_rotation
+    value = check_domain_rotation({"domains": ["a.test", "b.test"], "rotate": True})
+    assert value["ok"] is True
+    assert "a.test" in value["detail"]
+
+
+def test_doctor_domain_rotation_single_domain():
+    from zcode_gateway.config_doctor import check_domain_rotation
+    assert check_domain_rotation({"domains": ["a.test"]})["ok"] is True
