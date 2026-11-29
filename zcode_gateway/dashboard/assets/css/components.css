@@ -155,16 +155,22 @@
 .nav-item:hover { background: var(--surface-hover); color: var(--fg); text-decoration: none; }
 .nav-branch__toggle { list-style: none; }
 .nav-branch__toggle::-webkit-details-marker { display: none; }
+/* Mobile Safari may not make <summary> a flex container, which would leave
+   this pseudo-element inline (width/height ignored, so invisible). Give it
+   its own box, and use transform rather than the newer `rotate` property. */
 .nav-branch__toggle::after {
   content: "";
+  display: inline-block;
+  flex: none;
   margin-inline-start: auto;
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border: solid currentColor;
-  border-width: 0 1px 1px 0;
-  rotate: -45deg;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+  transition: transform var(--dur-1) var(--ease-out);
 }
-.nav-branch[open] > .nav-branch__toggle::after { rotate: 45deg; }
+.nav-branch[open] > .nav-branch__toggle::after { transform: rotate(45deg); }
 .nav-branch__children { margin-inline-start: var(--s-5); padding-inline-start: var(--s-3); border-inline-start: 1px solid var(--border); }
 .nav-item.is-active { background: var(--accent-bg); color: var(--fg); font-weight: var(--weight-medium); }
 .nav-item.is-active::before {
