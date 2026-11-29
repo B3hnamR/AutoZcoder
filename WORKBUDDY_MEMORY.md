@@ -179,6 +179,15 @@
 
 ---
 
+### 2026-11-30 01:25 — رفع فلش‌زدن پنجره‌های cmd
+- علت اصلی: صفحه Overview هر ۱۰ ثانیه `/admin/dash/doctor` را دوباره صدا می‌زد و Config Doctor هر بار ۴-۵ پروسه (python/node) را بدون `CREATE_NO_WINDOW` اجرا می‌کرد → پشت‌سرهم cmd فلش می‌زد. sidecar کپچا و `claim_start` هم فلگ مخفی نداشتند.
+- فیکس: هِلپر `_hidden()` در `config_doctor.py` و `captcha_tickets.py`؛ فلگ مخفی در sidecar `generator/claim_start.py`؛ کش `lastDoctor` در `overview.js` (doctor فقط در لود اول، Run health check و بعد از Repair دوباره اجرا می‌شود).
+- تست‌ها: ۲ یونیت ویندوزی برای فلگ‌ها + ۱ تست Playwright برای poll نشدن doctor؛ ۳۳ تست داشبورد و ۵۶ تست افزوده‌ها سبز.
+- exe/Setup با این تغییر بازسازی شدند (exe 00:54، Setup 00:55). تست exe: در ۱۱.۵ ثانیه فقط ۱ درخواست doctor، کلیک Run health check یکی اضافه کرد؛ صفحه Doctor ۱۱ کارت؛ نسخه نصب‌شده هم asset جدید را سرو کرد و آنینستال تمیز بود.
+- نکته: در تست اول، یک exe قدیمی جامانده (orphan) پورت 8788 را گرفته بود و نتیجه را گمراه کرد؛ kill شد. یک تغییر uncommitted در `zcode_gateway/api_dash.py` (ساعت 00:54) دیده شد که کار من نیست و دست‌نخورده ماند.
+
+---
+
 ## 5. وضعیت تحویل
 
 - PR #7 ساخته شد (از fork `Esmail-sarhadi`) و منتظر review/merge اسماعیل است.

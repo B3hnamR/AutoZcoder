@@ -484,3 +484,85 @@ def test_no_proxy_result_builds_httpx_client(monkeypatch):
     normalize_no_proxy()
     client = httpx.Client(timeout=1)
     client.close()
+
+
+# ---- windowless child processes ----------------------------------------- #
+
+def test_doctor_run_hides_child_console(monkeypatch):
+    if os.name != "nt":
+        pytest.skip("Windows console flags")
+    from zcode_gateway import config_doctor as cd
+
+    seen = {}
+
+    class Proc:
+        returncode = 0
+        stdout = "Python 3.13.0"
+        stderr = ""
+
+    def fake_run(argv, **kwargs):
+        seen.update(kwargs)
+        return Proc()
+
+    monkeypatch.setattr(cd.subprocess, "run", fake_run)
+    assert cd._run(["python", "--version"]) == (0, "Python 3.13.0")
+    assert seen["creationflags"] & cd.subprocess.CREATE_NO_WINDOW
+    assert seen["startupinfo"].dwFlags & cd.subprocess.STARTF_USESHOWWINDOW
+
+
+def test_captcha_sidecar_hides_child_console(monkeypatch):
+    if os.name != "nt":
+        pytest.skip("Windows console flags")
+    from zcode_gateway import captcha_tickets as ct
+
+    seen = {}
+
+    class Proc:
+        returncode = 0
+        stdout = "t" * 30 + " sgp\n"
+        stderr = ""
+
+    def fake_run(argv, **kwargs):
+        seen.update(kwargs)
+        return Proc()
+
+    monkeypatch.setenv("ZAI_CAPTCHA_CMD", "dummy-mint")
+    monkeypatch.setattr(ct.subprocess, "run", fake_run)
+    ticket = ct.sidecar_mint(timeout=5)
+    assert ticket is not None and ticket.region == "sgp"
+    assert seen["creationflags"] & ct.subprocess.CREATE_NO_WINDOW
+    assert seen["startupinfo"].dwFlags & ct.subprocess.STARTF_USESHOWWINDOW
+
+
+# ---- doctor secret handling ----------------------------------------------- #
+
+def test_doctor_uses_live_mail_secrets_internally():
+    from types import SimpleNamespace
+    from zcode_gateway.api_dash import _doctor_mail_cfg
+
+    mgr = SimpleNamespace(mail_cfg={"cf_api_token": "cfat_secret123",
+                                    "inbox_secret": "supersecret"})
+    live = _doctor_mail_cfg(mgr)
+    assert live["cf_api_token"] == "cfat_secret123"
+    assert live["inbox_secret"] == "supersecret"
+    assert _doctor_mail_cfg(None) == {}
+
+
+def test_doctor_output_never_contains_live_secrets(monkeypatch):
+    from zcode_gateway import config_doctor as cd
+
+    live = {"cf_api_token": "cfat_secret123", "inbox_secret": "supersecret",
+            "inbox_url": "https://worker.example/inbox", "domains": ["example.com"],
+            "cf_account_id": "a" * 32}
+
+    monkeypatch.setattr(cd, "_http_json", lambda url, token="": (200, {
+        "success": True,
+        "result": [{"id": "z"}] if url.endswith("/zones?per_page=1") else [],
+    }))
+    checks = {
+        "cloudflare": cd.check_cloudflare(live),
+        "inbox": cd.check_inbox(live),
+    }
+    blob = str(checks)
+    assert "cfat_secret123" not in blob
+    assert "supersecret" not in blob

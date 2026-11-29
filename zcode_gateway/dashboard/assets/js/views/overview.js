@@ -199,12 +199,13 @@ export async function mount({ root, signal }) {
 
   // ---- data -------------------------------------------------------------
   let repairing = false;
+  let lastDoctor = null;
 
-  async function load() {
+  async function load({ withDoctor = lastDoctor == null } = {}) {
     const paths = [
       "/admin/dash/server",
       "/admin/pool/state",
-      "/admin/dash/doctor",
+      ...(withDoctor ? ["/admin/dash/doctor"] : []),
       "/admin/dash/generator/rate-limit",
       "/admin/dash/zcode-status",
       "/admin/dash/analytics/overview?range=24h",
@@ -213,8 +214,11 @@ export async function mount({ root, signal }) {
     ];
     const results = await Promise.allSettled(paths.map((path) => api.get(path, { signal })));
     if (signal.aborted) return;
-    const [server, pool, doctor, rate, zcode, usage, reports, logs] =
-      results.map((result) => result.status === "fulfilled" ? result.value : null);
+    const values = results.map((result) => result.status === "fulfilled" ? result.value : null);
+    const [server, pool, ...rest] = values;
+    const doctor = withDoctor ? rest.shift() : lastDoctor;
+    const [rate, zcode, usage, reports, logs] = rest;
+    if (withDoctor) lastDoctor = doctor;
 
     paintHero(server, pool, doctor, zcode);
     paintAlerts(rate);
@@ -417,8 +421,8 @@ export async function mount({ root, signal }) {
     healthBtn.setAttribute("aria-busy", "true");
     healthBtn.disabled = true;
     try {
-      const doctor = await api.get("/admin/dash/doctor", { signal });
-      await load();
+      lastDoctor = await api.get("/admin/dash/doctor", { signal });
+      await load({ withDoctor: false });
       const failed = (doctor.failed || []).length;
       toast(failed ? "Health check finished — " + failed + " item(s) need attention" : "All checks pass",
             failed ? "warn" : "ok");
@@ -439,6 +443,7 @@ export async function mount({ root, signal }) {
       const leftover = (result.actions || []).filter((action) => action.error).length;
       toast(leftover ? "Repaired what was safe — " + leftover + " manual step(s) left"
                      : "Safe repairs applied", leftover ? "warn" : "ok");
+      lastDoctor = null;
       await load();
     } catch (error) {
       toast("Repair failed: " + error.message, "err");
@@ -453,6 +458,7 @@ export async function mount({ root, signal }) {
     try {
       await api.post("/admin/dash/doctor/repair", { check: name }, { signal });
       toast("Repair attempted for " + (CHECK_LABELS[name] || name), "ok");
+      lastDoctor = null;
       await load();
     } catch (error) {
       toast("Repair failed: " + error.message, "err");

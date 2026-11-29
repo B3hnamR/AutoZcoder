@@ -36,10 +36,20 @@ def result(ok, status, detail="", hint="", fixable=False) -> dict:
     }
 
 
+def _hidden() -> dict:
+    """The app ships windowed: a bare spawn would flash a console window."""
+    if os.name != "nt":
+        return {}
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = subprocess.SW_HIDE
+    return {"creationflags": subprocess.CREATE_NO_WINDOW, "startupinfo": si}
+
+
 def _run(argv, timeout=TIMEOUT) -> tuple[int, str]:
     try:
         proc = subprocess.run(argv, capture_output=True, text=True,
-                              timeout=timeout, check=False)
+                              timeout=timeout, check=False, **_hidden())
         return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
     except FileNotFoundError:
         return 127, "not found"
