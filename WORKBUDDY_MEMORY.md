@@ -162,21 +162,20 @@
 
 ---
 
-## 5. مراحل پیش رو (تحویل به اسماعیل)
+### 2026-11-30 00:55 — PR #7 ساخته شد
+- توکن GitHub داده‌شده مال حساب `Esmail-sarhadi` بود که `permissions.push=false` روی `B3hnamR/AutoZcoder` دارد؛ push مستقیم همچنان 403.
+- fork با API ساخته شد و branch به fork push شد. خطای `GH007` (ایمیل خصوصی) با بازنویسی تاریخچه ۶ commit به noreply (`45729949+Esmail-sarhadi@users.noreply.github.com`) رفع شد؛ بکاپ محلی: `backup/esmail-pr-overhaul-preemail`.
+- PR: **https://github.com/B3hnamR/AutoZcoder/pull/7** — ۶ commit، ۳۷ فایل، base `master`، state open.
+- **یادآوری امنیتی:** توکن در چت آمده؛ باید در GitHub باطل/چرخش شود.
 
-کد و نصاب تمام شده؛ فقط push به GitHub مانده چون حساب محلی `Esmail-sarhadi` عضو `B3hnamR/AutoZcoder` نیست (403).
+---
 
-1. **Fork**: در مرورگر https://github.com/B3hnamR/AutoZcoder/fork را باز کن و fork را زیر `Esmail-sarhadi` بساز.
-2. سپس:
-   ```
-   cd "C:\Users\esmail\WorkBuddy AI\2026-11-29-20-04-23\AutoZcoder"
-   git remote add fork https://github.com/Esmail-sarhadi/AutoZcoder.git
-   git push -u fork esmail/pr-overhaul
-   ```
-3. PR را از این لینک بساز:
-   `https://github.com/B3hnamR/AutoZcoder/compare/master...Esmail-sarhadi:esmail/pr-overhaul?expand=1`
+## 5. وضعیت تحویل
 
-اگر اسماعیل به عنوان collaborator به ریپوی اصلی اضافه شود، `git push -u origin esmail/pr-overhaul` مستقیم کار می‌کند.
+- PR #7 ساخته شد (از fork `Esmail-sarhadi`) و منتظر review/merge اسماعیل است.
+- خروجی‌های بیلد در `.local/dist/` هستند و در git نیستند: `ZcodeGateway.exe` (97.8MB) و `ZcodeGateway-Setup-3.0.0.exe` (99.1MB).
+- توکن GitHub که در چت آمد باید باطل/چرخش شود.
+- اگر اسماعیل تو را collaborator کند، می‌توانی مستقیم روی خود ریپو کار کنی؛ الان branch روی fork است.
 
 ---
 
