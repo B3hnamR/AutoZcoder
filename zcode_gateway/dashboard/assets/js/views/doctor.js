@@ -146,6 +146,6 @@ export function mount({ root, signal }) {
              actions: [reportGenerate], body: reportBox }),
     ]),
   ]);
-  await refresh();
+  refresh();
   return { refresh };
 }

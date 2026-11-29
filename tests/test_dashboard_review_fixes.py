@@ -35,6 +35,9 @@ def dashboard():
             "/admin/dash/auth/login/status": {"state": "waiting"},
             "/admin/dash/auth/login/cancel": {"ok": True},
             "/admin/dash/logs": {"records": []},
+            "/admin/dash/doctor": {"overall": "ok", "failed": [],
+                                   "checks": {"python": {"status": "ok", "detail": "fixture"}}},
+            "/admin/dash/reports": {"reports": []},
         }
 
         def handle(route):
@@ -92,6 +95,23 @@ def dashboard():
 
 def mount(page, name):
     page.evaluate("name => mountView(name)", name)
+
+
+def test_every_dashboard_view_module_parses(dashboard):
+    """A syntax error in any view module blanks that page, so import them all."""
+    page, *_ = dashboard
+    names = sorted(path.stem for path in (ASSETS / "js/views").glob("*.js"))
+    assert names
+    assert page.evaluate(
+        "names => Promise.all(names.map((name) => import('/assets/js/views/' + name + '.js')"
+        ".then(() => name)))", names) == names
+
+
+def test_config_doctor_mounts_checks(dashboard):
+    page, *_ = dashboard
+    mount(page, "doctor")
+    page.wait_for_selector(".doctor-grid .card")
+    assert "Everything ready" in page.inner_text(".doctor-summary")
 
 
 def test_dashboard_sidebar_opens_separate_generator_and_route_pages(dashboard):

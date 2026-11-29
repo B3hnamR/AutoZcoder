@@ -170,10 +170,20 @@
 
 ---
 
+### 2026-11-30 01:10 — اسکرین‌شات‌های نهایی + فیکس Config Doctor
+- اسکرین‌شات‌های داشبورد با Playwright از سورس و با داده دموی `.local/dist`: `.local/qa3-overview.png`، `qa3-accounts.png`، `qa3-analytics.png`، `qa3-doctor.png`، `qa3-settings.png`، `qa3-overview-light.png`، `qa3-mobile.png` (تم تیره/روشن/موبایل). اسکرین‌شات صفحه Welcome نصاب: `.local/qa-installer-welcome.png`.
+- حین QA معلوم شد صفحه Config Doctor با خطای SyntaxError («Unexpected reserved word») کلاً بالا نمی‌آمد: `await refresh()` داخل تابع غیر-async `mount` در `views/doctor.js`.
+- فیکس: فراخوانی `refresh()` بدون await؛ دو تست Playwright اضافه شد: `test_every_dashboard_view_module_parses` (import همه ویوها) و `test_config_doctor_mounts_checks`. جمع تست‌های افزوده: ۵۶.
+- exe و Setup با فیکس بازسازی شدند: `ZcodeGateway.exe` (102.5MB، 00:30) و `ZcodeGateway-Setup-3.0.0.exe` (99.1MB).
+- تأیید exe جدید: صفحه Doctor با ۱۱ کارت و بدون خطای کنسول؛ نصب سایلنت per-user exit=0، اجرای نسخه نصب‌شده و سرو فایل اصلاح‌شده، آنینستال exit=0 و حذف کامل پوشه/شورتکات.
+
+---
+
 ## 5. وضعیت تحویل
 
 - PR #7 ساخته شد (از fork `Esmail-sarhadi`) و منتظر review/merge اسماعیل است.
-- خروجی‌های بیلد در `.local/dist/` هستند و در git نیستند: `ZcodeGateway.exe` (97.8MB) و `ZcodeGateway-Setup-3.0.0.exe` (99.1MB).
+- خروجی‌های بیلد در `.local/dist/` هستند و در git نیستند: `ZcodeGateway.exe` (102.5MB) و `ZcodeGateway-Setup-3.0.0.exe` (99.1MB) — بازسازی‌شده با فیکس Config Doctor در 2026-11-30 00:30.
+- اسکرین‌شات‌های ارائه: `.local/qa3-*.png` و `.local/qa-installer-welcome.png`.
 - توکن GitHub که در چت آمد باید باطل/چرخش شود.
 - اگر اسماعیل تو را collaborator کند، می‌توانی مستقیم روی خود ریپو کار کنی؛ الان branch روی fork است.
 
