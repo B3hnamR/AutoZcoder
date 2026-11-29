@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <title>Zcode Gateway</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%237c8cff'/%3E%3Cstop offset='1' stop-color='%23b18cff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Cpath d='M10 10h12l-9.5 12H22' fill='none' stroke='%230b0d11' stroke-width='2.6' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/dash/assets/css/tokens.css">
 <link rel="stylesheet" href="/dash/assets/css/base.css">
 <link rel="stylesheet" href="/dash/assets/css/layout.css">
@@ -14,7 +15,7 @@
   // dark flash. Mirrors core/theme.js — kept inline on purpose.
   try {
     var t = localStorage.getItem("gw-theme");
-    if (t !== "light" && t !== "dark")
+    if (["dark", "light", "midnight", "sepia", "contrast"].indexOf(t) === -1)
       t = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
     document.documentElement.setAttribute("data-theme", t);
   } catch (e) {}
@@ -81,23 +82,28 @@
   <form class="login" id="login-form" autocomplete="off">
     <div class="login__head">
       <div class="login__mark" aria-hidden="true">Z</div>
-      <div class="login__title">Zcode Gateway</div>
-      <p class="login__sub">Enter the admin key to manage this gateway.</p>
+      <div class="login__title">Welcome to Zcode Gateway</div>
+      <p class="login__sub">The local control plane for your Z.ai models, pool and run reports.</p>
     </div>
     <div class="card">
       <div class="card__body stack">
         <div class="field">
           <label class="field__label" for="login-key">Admin key</label>
-          <input class="input input--mono" id="login-key" type="password"
-                 autocomplete="off" spellcheck="false" required>
+          <div class="input-group">
+            <input class="input input--mono" id="login-key" type="password"
+                   autocomplete="off" spellcheck="false" required>
+            <button class="btn btn--quiet btn--sm btn--icon" id="login-reveal"
+                    type="button" aria-label="Show admin key" title="Show key"></button>
+          </div>
           <p class="field__error" id="login-error" hidden></p>
         </div>
-        <button class="btn btn--primary btn--block" id="login-submit" type="submit">Continue</button>
+        <button class="btn btn--primary btn--lg btn--block" id="login-submit" type="submit">Unlock dashboard</button>
+        <p class="field__help" style="text-align:center">
+          Stored in config.yaml beside the app, or in %LOCALAPPDATA%\ZcodeGateway
+          for installed copies.
+        </p>
       </div>
     </div>
-    <p class="field__help" style="text-align:center;margin-top:12px">
-      The key is printed by the installer and shown in the Server section.
-    </p>
   </form>
 </div>
 

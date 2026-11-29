@@ -17,6 +17,8 @@ let signedIn = false;
 // Order here is the order in the sidebar.
 const SECTIONS = [
   { group: "Operate", items: [
+    { name: "overview", title: "Overview", icon: "home", poll: 10000,
+      load: () => import("./views/overview.js") },
     { name: "accounts", title: "Accounts", icon: "accounts", poll: 6000,
       load: () => import("./views/accounts.js") },
     { name: "models", title: "Models", icon: "models", poll: 8000,
@@ -157,7 +159,7 @@ function wireLogin(onSuccess) {
     const previous = getKey();
     setKey(input.value);
     btn.disabled = true;
-    btn.textContent = "Checking…";
+    btn.setAttribute("aria-busy", "true");
     if (await probe()) {
       input.value = "";
       $("#login-error").hidden = true;
@@ -171,7 +173,19 @@ function wireLogin(onSuccess) {
       input.select();
     }
     btn.disabled = false;
-    btn.textContent = "Continue";
+    btn.removeAttribute("aria-busy");
+  });
+
+  const reveal = $("#login-reveal");
+  fill(reveal, icon(ICONS.eye, 14));
+  reveal.addEventListener("click", () => {
+    const input = $("#login-key");
+    const show = input.type === "password";
+    input.type = show ? "text" : "password";
+    reveal.setAttribute("aria-label", show ? "Hide admin key" : "Show admin key");
+    reveal.title = show ? "Hide key" : "Show key";
+    fill(reveal, icon(show ? ICONS.eyeOff : ICONS.eye, 14));
+    input.focus();
   });
 }
 

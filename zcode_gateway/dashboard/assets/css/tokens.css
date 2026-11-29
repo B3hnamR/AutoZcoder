@@ -281,3 +281,61 @@
   --shadow-lg: none;
   --focus-ring: 0 0 0 3px #ffffff;
 }
+
+/* ---- brand extension ---------------------------------------------------
+   Two-stop accent used by large surfaces (hero, primary buttons, marks).
+   Declared per theme so every look keeps its own voice instead of tinting
+   one shared violet. */
+:root,
+:root[data-theme="dark"] {
+  --accent-2: #b18cff;
+  --ring-track: #1c2230;
+}
+:root[data-theme="light"] {
+  --accent-2: #7c5cff;
+  --ring-track: #e7eaf2;
+}
+:root[data-theme="midnight"] {
+  --accent-2: #9a86ff;
+  --ring-track: #142038;
+}
+:root[data-theme="sepia"] {
+  --accent-2: #b7791f;
+  --ring-track: #eadcc4;
+}
+:root[data-theme="contrast"] {
+  --accent-2: #fff3a3;
+  --ring-track: #2a2a2a;
+}
+
+:root {
+  --r-2xl: 18px;
+
+  --grad-brand: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
+  --grad-hero:
+    radial-gradient(120% 170% at 0% 0%, color-mix(in srgb, var(--accent) 22%, transparent) 0%, transparent 55%),
+    radial-gradient(100% 150% at 100% 0%, color-mix(in srgb, var(--accent-2) 16%, transparent) 0%, transparent 52%),
+    linear-gradient(180deg, color-mix(in srgb, var(--accent) 7%, var(--surface)) 0%, var(--surface) 72%);
+  --grad-panel: linear-gradient(180deg, color-mix(in srgb, var(--surface-2) 72%, transparent), var(--surface));
+  --glow-accent: 0 6px 22px color-mix(in srgb, var(--accent) 26%, transparent);
+  --glow-soft: 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent),
+               0 10px 32px color-mix(in srgb, var(--accent) 10%, transparent);
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.18), 0 12px 32px -20px rgb(0 0 0 / 0.35);
+  --topbar-tint: color-mix(in srgb, var(--bg) 84%, transparent);
+  --sidebar-tint: linear-gradient(180deg, color-mix(in srgb, var(--bg-sunken) 90%, var(--accent) 10%), var(--bg-sunken));
+}
+
+:root[data-theme="light"],
+:root[data-theme="sepia"] {
+  --shadow-card: 0 1px 2px rgb(16 22 32 / 0.05), 0 12px 30px -22px rgb(16 22 32 / 0.28);
+  --topbar-tint: color-mix(in srgb, var(--bg) 88%, transparent);
+}
+
+:root[data-theme="contrast"] {
+  --glow-accent: none;
+  --glow-soft: none;
+  --shadow-card: none;
+  --topbar-tint: var(--bg);
+  --sidebar-tint: var(--bg-sunken);
+  --grad-hero: var(--surface);
+}

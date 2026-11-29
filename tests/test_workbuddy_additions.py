@@ -202,6 +202,28 @@ def test_paths_data_dir_override(monkeypatch, tmp_path):
     assert paths.base_dir() == tmp_path / "custom-data"
 
 
+def test_paths_installed_flag_uses_per_user_dir(monkeypatch, tmp_path):
+    from zcode_gateway import paths
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "installed.flag").write_text("", encoding="utf-8")
+    monkeypatch.delenv("ZGW_DATA_DIR", raising=False)
+    monkeypatch.setattr(paths, "app_dir", lambda: app)
+    monkeypatch.setattr(paths, "_per_user_dir", lambda: tmp_path / "per-user")
+    assert paths.base_dir() == tmp_path / "per-user"
+    assert (tmp_path / "per-user").is_dir()
+
+
+def test_paths_portable_without_flag(monkeypatch, tmp_path):
+    from zcode_gateway import paths
+    app = tmp_path / "app"
+    app.mkdir()
+    monkeypatch.delenv("ZGW_DATA_DIR", raising=False)
+    monkeypatch.setattr(paths, "app_dir", lambda: app)
+    monkeypatch.setattr(paths, "_per_user_dir", lambda: tmp_path / "per-user")
+    assert paths.base_dir() == app
+
+
 # ---- auto finish callback ------------------------------------------------ #
 
 def test_auto_finish_callback_once(tmp_path):
@@ -422,3 +444,43 @@ def test_doctor_domain_rotation_on():
 def test_doctor_domain_rotation_single_domain():
     from zcode_gateway.config_doctor import check_domain_rotation
     assert check_domain_rotation({"domains": ["a.test"]})["ok"] is True
+
+
+# ---- NO_PROXY normalisation (httpx crash fix) ---------------------------- #
+
+def test_no_proxy_brackets_stripped(monkeypatch):
+    from zcode_gateway.process_env import normalize_no_proxy
+    monkeypatch.setenv("NO_PROXY", "localhost,.localhost,127.0.0.1,[::1],[2001:db8::1]:8080")
+    normalize_no_proxy()
+    assert os.environ["NO_PROXY"] == "localhost,.localhost,127.0.0.1,::1,2001:db8::1:8080"
+    assert "[" not in os.environ["NO_PROXY"]
+
+
+def test_no_proxy_lowercase_variant(monkeypatch):
+    from zcode_gateway.process_env import normalize_no_proxy
+    monkeypatch.setenv("no_proxy", "[::1]")
+    normalize_no_proxy()
+    assert os.environ["no_proxy"] == "::1"
+
+
+def test_no_proxy_untouched_without_ipv6(monkeypatch):
+    from zcode_gateway.process_env import normalize_no_proxy
+    monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1")
+    normalize_no_proxy()
+    assert os.environ["NO_PROXY"] == "localhost,127.0.0.1"
+
+
+def test_no_proxy_missing_is_safe(monkeypatch):
+    from zcode_gateway.process_env import normalize_no_proxy
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    normalize_no_proxy()
+
+
+def test_no_proxy_result_builds_httpx_client(monkeypatch):
+    httpx = pytest.importorskip("httpx")
+    from zcode_gateway.process_env import normalize_no_proxy
+    monkeypatch.setenv("NO_PROXY", "localhost,[::1]")
+    normalize_no_proxy()
+    client = httpx.Client(timeout=1)
+    client.close()
