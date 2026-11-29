@@ -153,13 +153,30 @@
 - Welcome page با `DisableWelcomePage=no` فعال شد تا برند دیده شود.
 - تغییری در کد اپ لازم نبود؛ فقط [Files] حالا `installed.flag` را نصب می‌کند تا uninstaller آن را هم پاک کند.
 
-## 5. مراحل پیش رو
+### 2026-11-30 00:35 — commit و وضعیت push
+- commit 1: `6929e5a feat: redesign dashboard with overview page and fix NO_PROXY crash` (۱۴ فایل، +1158/−49).
+- commit 2: `6cb45c0 feat: add Inno Setup installer and build pipeline` (۹ فایل، +390/−10).
+- push با حساب `Esmail-sarhadi` رد شد: `Permission to B3hnamR/AutoZcoder.git denied` (403). راه‌حل در بخش «مراحل پیش رو».
+- فایل‌های خروجی: `.local/dist/ZcodeGateway.exe` (97.8MB)، `.local/dist/ZcodeGateway-Setup-3.0.0.exe` (99.1MB).
+- `.local/tools/InnoSetup` نسخه portable ابزار بیلد است (در git نیست).
 
-1. کامپایل Setup: `.\scripts\installer\build_installer.ps1 -SkipAppBuild` (exe تازه ساخته شد).
-2. تست دودی نصب بی‌صدا با `/CURRENTUSER` در `C:\ZcodeGatewayQA`، اجرا و health، سپس uninstall و بررسی باقی‌ماندن داده‌ها.
-3. اجرای تست کامل `pytest tests -q` روی سورس.
-4. commit روی `esmail/pr-overhaul` و آماده‌سازی متن PR.
-5. push: `gh` و توکن در دسترس نیست؛ دستورهای دقیق به اسماعیل داده می‌شود.
+---
+
+## 5. مراحل پیش رو (تحویل به اسماعیل)
+
+کد و نصاب تمام شده؛ فقط push به GitHub مانده چون حساب محلی `Esmail-sarhadi` عضو `B3hnamR/AutoZcoder` نیست (403).
+
+1. **Fork**: در مرورگر https://github.com/B3hnamR/AutoZcoder/fork را باز کن و fork را زیر `Esmail-sarhadi` بساز.
+2. سپس:
+   ```
+   cd "C:\Users\esmail\WorkBuddy AI\2026-11-29-20-04-23\AutoZcoder"
+   git remote add fork https://github.com/Esmail-sarhadi/AutoZcoder.git
+   git push -u fork esmail/pr-overhaul
+   ```
+3. PR را از این لینک بساز:
+   `https://github.com/B3hnamR/AutoZcoder/compare/master...Esmail-sarhadi:esmail/pr-overhaul?expand=1`
+
+اگر اسماعیل به عنوان collaborator به ریپوی اصلی اضافه شود، `git push -u origin esmail/pr-overhaul` مستقیم کار می‌کند.
 
 ---
 
