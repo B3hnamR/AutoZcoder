@@ -125,14 +125,41 @@
 - اگزه را در پوشه ایزوله با پورت 8888 اجرا و تست کردم: health=200، doctor 11 چک، rate-limit، reports، و `views/doctor.js` در باندل حضور دارد. سپس متوقفش کردم.
 - نام شاخه به `esmail/pr-overhaul` تغییر یافت؛ در PR_PROPOSAL نام ورکبادی نیامد.
 
+### 2026-11-29 23:58 — redesign داشبورد
+- صفحه **Overview** به‌عنوان خانه پیش‌فرض: hero با ring سلامت، KPIها، Quick actions، چک‌لیست Doctor، گزارش‌ها، endpoints قابل کپی، Safe Mode.
+- سیستم طراحی: hero gradient در `.main`، سایدبار/تاپ‌بار tinted، برند gradient، دکمه‌های 32px با hover lift و spinner busy، فوکوس ring، nav active gradient.
+- لاگین جدید: reveal کلید، دکمه «Unlock dashboard» با busy state، favicon.
+- CSS تازه برای Overview با breakpointهای 980/1040/900/520.
+- QA با Edge headless روی ۴ صفحه Overview/Accounts/Analytics/Settings؛ ۲ اصلاح: گرید ۵+۱ → ۳ ستون، KPI پول خالی هم‌رنگ خنثی شد.
+- باگ واقعی پیدا شد: `httpx.InvalidURL: Invalid port: ':1]'` چون NO_PROXY سیستم `[::1]` دارد و httpx هر آیتم را URL می‌خواند. `normalize_no_proxy()` در `process_env.py` اضافه و در `create_app`/`gui_main.main`/`main` صدا زده شد. تست: health=200 در ۱ ثانیه.
+
+### 2026-11-30 00:10 — نصاب ویندوز (Inno Setup)
+- Inno Setup 7.1.1 x64 از ریلیز رسمی GitHub دانلود و **portable** در `.local/tools/InnoSetup` باز شد (بدون نصب سیستم). نکته: مسیر setup نباید فاصله داشته باشد و در Git Bash باید از PowerShell برای پاس‌دادن سوییچ‌ها استفاده کرد، وگرنه `/SWITCH` به مسیر تبدیل می‌شود.
+- `scripts/installer/make_wizard_images.py`: ساخت BMPهای 164×314 و 55×55 از برند (Pillow در venv).
+- `scripts/installer/zcode-gateway.iss`: AppId ثابت `982950A2-06F2-4F6A-B440-B34F9DEEB7D4`، نصب پیش‌فرض Program Files + گزینه per-user، AppMutex هم‌نام برنامه، Start Menu/دسکتاپ، autostart اختیاری، `installed.flag` در [Code]، حذف داده انجام نمی‌شود.
+- `scripts/installer/build_installer.ps1`: نسخه از پکیج، اجرای `windows.ps1`، پیدا کردن ISCC از `.local/tools` یا PATH، رجیستری wizard images، خروجی `ZcodeGateway-Setup-<version>.exe`.
+- `paths.py`: اگر `installed.flag` کنار exe باشد، داده در `%LOCALAPPDATA%/ZcodeGateway` می‌ماند؛ portable دست‌نخورده. تست اضافه شد.
+- تست‌ها: **54 passed** در `test_workbuddy_additions.py` (شامل ۴ تست NO_PROXY و ۲ تست installed.flag).
+- بیلد exe با داشبورد جدید در حال اجراست؛ بعد: کامپایل Setup و تست نصب/اجرا/حذف بی‌صدا.
+
+### 2026-11-30 00:25 — نصاب نهایی و تست دودی
+- exe نهایی با داشبورد جدید: **97.8 MB** (`.local/dist/ZcodeGateway.exe`).
+- Setup نهایی: **`.local/dist/ZcodeGateway-Setup-3.0.0.exe`** (99.1 MB) — Inno Setup 7.1.1.
+- نصب بی‌صدا `/VERYSILENT /CURRENTUSER /DIR=C:\Users\esmail\ZcodeGatewayQA3`: exit=0، فایل‌ها و `installed.flag` سرجا؛ uninstall: exit=0 و پوشه کامل حذف شد.
+- اجرای نسخه نصبی: `/health`=200، `/dash/`=200، متن راهنمای جدید لاگین داخل باندل، `overview.js`=200 (20.5KB). سپس بسته شد.
+- اسکرین‌شات ویزارد: `.local/qa-installer-welcome.png` — پنل برند سمت چپ، عنوان Welcome، دکمه‌های استاندارد.
+- تست کامل سورس: **1524 passed, 173 skipped** در 253s.
+- نکته تست: نصب در ریشه `C:\` به‌خاطر نبود دسترسی نوشتن با exit=1 شکست می‌خورد؛ مسیر تست باید زیر پروفایل کاربر باشد. همچنین PyInstaller یک child process جدا دارد؛ برای حذف کامل باید هر دو پروسه بسته شوند، وگرنه uninstaller فایل exe را باقی می‌گذارد (رفتار طبیعی ویندوز).
+- Welcome page با `DisableWelcomePage=no` فعال شد تا برند دیده شود.
+- تغییری در کد اپ لازم نبود؛ فقط [Files] حالا `installed.flag` را نصب می‌کند تا uninstaller آن را هم پاک کند.
+
 ## 5. مراحل پیش رو
 
-1. نوشتن `PR_PROPOSAL.md` — درخواست خیلی کامل، فارسی، RTL، با فازبندی و مرز قانونی.
-2. رفع باگ auto-reload pool در کد.
-3. اضافه کردن `scripts/report/generate_html.py` — گزارش HTML هوشمند از لاگها.
-4. اضافه کردن `scripts/install/windows_install.py` — نصاب کوچک و تمیز.
-5. اضافه کردن تست معنیدار برای موارد بالا (چند ده تست، نه ۲۵۰۰).
-6. اجرای تستها، بهروزرسانی این فایل، ارائه فایلها.
+1. کامپایل Setup: `.\scripts\installer\build_installer.ps1 -SkipAppBuild` (exe تازه ساخته شد).
+2. تست دودی نصب بی‌صدا با `/CURRENTUSER` در `C:\ZcodeGatewayQA`، اجرا و health، سپس uninstall و بررسی باقی‌ماندن داده‌ها.
+3. اجرای تست کامل `pytest tests -q` روی سورس.
+4. commit روی `esmail/pr-overhaul` و آماده‌سازی متن PR.
+5. push: `gh` و توکن در دسترس نیست؛ دستورهای دقیق به اسماعیل داده می‌شود.
 
 ---
 

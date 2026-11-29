@@ -43,7 +43,8 @@ Choose where the gateway runs. Then [add an account](#adding-accounts) and
 
 | Platform | Start here | Requirements |
 | :--- | :--- | :--- |
-| **Windows desktop** | [Download ZcodeGateway.exe](https://github.com/B3hnamR/AutoZcoder/releases/latest/download/ZcodeGateway.exe) | Portable app; no Python needed for the gateway |
+| **Windows installer** | [Download from Releases](https://github.com/B3hnamR/AutoZcoder/releases/latest) (`ZcodeGateway-Setup-<version>.exe`) | Installs like a normal app; data stays in `%LOCALAPPDATA%` |
+| **Windows portable** | [Download ZcodeGateway.exe](https://github.com/B3hnamR/AutoZcoder/releases/latest/download/ZcodeGateway.exe) | Portable app; no Python needed for the gateway |
 | **Linux VPS** | [Install over SSH](#run-on-a-linux-vps) | x86_64, systemd, glibc 2.35+ |
 | **From source** | [Run locally](#run-from-source) | Python 3.10+; 3.13 recommended |
 
@@ -52,7 +53,17 @@ Choose where the gateway runs. Then [add an account](#adding-accounts) and
 > OS user. Use a **client key** for coding clients. Read [Security](SECURITY.md)
 > before exposing the gateway beyond loopback.
 
-### Run the packaged app (Windows)
+### Install the packaged app (Windows)
+
+Run `ZcodeGateway-Setup-<version>.exe` from the latest release. Setup offers a
+per-user install without UAC or a machine-wide install in Program Files, adds
+Start Menu and (optionally) desktop shortcuts, and can start the app at sign-in.
+It does not touch user data on uninstall or upgrade: config, accounts and logs
+live in `%LOCALAPPDATA%\ZcodeGateway`, never inside the program folder.
+
+Dashboard: <http://127.0.0.1:8788/dash>
+
+### Run the portable app (Windows)
 
 Double-click `ZcodeGateway.exe` from the latest release. On first launch it
 writes its own `config.yaml`, `accounts/`, `logs/` and `gateway.db` **beside
@@ -258,7 +269,13 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements/windows.txt -r requirements/dev.txt pyinstaller
 .\.venv\Scripts\python.exe -m pytest tests -q
 .\scripts\build\windows.ps1  # Windows exe (bun compiles the captcha-mint sidecar)
+.\scripts\installer\build_installer.ps1  # Setup.exe (reuses the build above)
 ```
+
+The installer build needs [Inno Setup](https://jrsoftware.org/isdl.php) 6.3+;
+`build_installer.ps1` prefers a portable extraction in
+`.local\tools\InnoSetup`, then `ISCC.exe` on `PATH`, then the default install
+folders. Wizard branding is regenerated from `scripts\installer\make_wizard_images.py`.
 
 On Linux, from the repository root:
 
