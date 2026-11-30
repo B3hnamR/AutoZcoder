@@ -219,3 +219,15 @@
 - exe و Setup دوباره ساخته شدند (v3.0.0). تست ایزوله با `ZGW_DATA_DIR` و پورت 8890 نشان داد Doctor بعد از بارگذاری تنظیمات ایمیل: `cloudflare=ok`, `inbox=ok`, `wrangler=ok`, `mail_rotation=ok`. فقط `pool` و `packages` به دلیل نبود اکانت معتبر و نبود yaml در Python سیستم باقی ماندند.
 - نتوانستم exe را مستقیم در `Program Files` کپی کنم (دسترسی رد شد). نسخه نصبشده قدیمی دوباره راهاندازی شد و تنظیمات ایمیل در آن سالم است؛ برای فیکس Doctor باید Setup جدید اجرا شود: `.local\dist\ZcodeGateway-Setup-3.0.0.exe`.
 - تغییرات uncommitted مال اسماعیل/جلسه دیگری دستنخورده ماندند؛ تنها `api_dash.py` و انتهای فایل تست توسط من تغییر یافتند.
+
+---
+
+### 2026-11-30 09:15 — بازیابی اکانت‌ها + فیکس‌های Safe Mode، گزارش و UI
+- **هیچ اکانتی پاک نشده بود.** پوشه `%LOCALAPPDATA%\ZcodeGateway\accounts` دقیقاً ۲۱ فایل داشت و بعد از restart همه ۲۱ به‌صورت ready بالا آمدند. علت خالی دیدن UI این بود که اپ برای تست build متوقف شده بود، نه حذف داده.
+- ۱۵ فایل اکانت از `Downloads\accounts` به همان پوشه کپی شد (بدون overwrite فایل‌های تازه‌تر). بعد از `Reload pool`: **۳۶ اکانت، ۳۵ ready، ۱ dead** (فقط `kojaveh@gmail.com` با پیام `plan lost`).
+- Safe Mode واقعی است: z.ai در ۰۸:۴۹ برای scope=`signup:ip` مقدار `retry_after_seconds=67245` (~۱۸h 40m) داده؛ unlock حدود ۰۳:۳۰ بامداد. هیچ دور زدنی انجام نشد.
+- باگ `Internal Server Error` روی Resume: `guard()` بیرون از try صدا زده می‌شد و RuntimeError به 500 تبدیل می‌شد. حالا `_guard_rate_limit()` آن را به **409 با پیام واضح** تبدیل می‌کند و دکمه Resume در Safe Mode غیرفعال است.
+- گزارش HTML باز نمی‌شد چون `window.open` بعد از `await fetch` توسط popup blocker مسدود می‌شد. `core/report.js` تب را همگام باز می‌کند و بعد blob را جایگزین می‌کند؛ لیست گزارش‌ها هم دکمه Open دارد.
+- Doctor: به‌جای `mail_config()` ماسک‌شده از `mail_cfg` زنده استفاده می‌کند؛ پکیج‌ها با interpreter واقعی worker (`mgr.python_exe`) و لیست واقعی generator چک می‌شوند (yaml حذف شد)؛ مسیر generator از `mgr.gen_dir` خوانده می‌شود تا `_MEI...` قدیمی false negative ندهد.
+- UI: انتخابگر تم در topbar، دکمه/کارت/بج صیقل‌خورده، نوار «Accounts folder» با Copy/Open، و دکمه «Import folder» در Accounts.
+- تست‌ها: `61 passed`. Setup نهایی: `.local\dist\ZcodeGateway-Setup-3.0.0.exe`. اپ نصب‌شده فعلاً exe قدیمی دارد؛ برای اعمال این فیکس‌ها Setup جدید باید اجرا شود.

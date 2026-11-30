@@ -1,9 +1,10 @@
 import { el, fill, copyText } from "../core/dom.js";
 import { toast } from "../core/toast.js";
-import { api, getKey } from "../core/api.js";
+import { api } from "../core/api.js";
 import { card, button, stateBadge, badge } from "../core/ui.js";
 import { platform } from "../core/caps.js";
 import { logLineClass, logTone } from "../core/logs.js";
+import { openReport as openReportTab } from "../core/report.js";
 
 const PATH = "/admin/dash/generator/auto";
 const VPN_SOURCES = ["psiphon", "surfshark"];
@@ -333,7 +334,11 @@ export function createAutoGenerate({ signal } = {}) {
     pauseButton.hidden = !["preparing", "running", "starting", "cooling"].includes(status.state);
     resumeButton.hidden = !["paused", "interrupted"].includes(status.state);
     stopButton.hidden = !live();
-    pauseButton.disabled = resumeButton.disabled = !!busy || !healthy || disposed;
+    pauseButton.disabled = !!busy || !healthy || disposed;
+    resumeButton.disabled = !!busy || !healthy || disposed || !!rateLock.active;
+    resumeButton.title = rateLock.active
+      ? "Safe Mode: provider rate limit is active until " + (rateLock.unlock_at_iso || "the timer ends")
+      : "";
     stopButton.disabled = !!busy || !healthy || disposed || status.state === "stopping";
     retryButton.disabled = !!busy || disposed;
     form.setAttribute("aria-busy", String(!!busy || !hydrated));
@@ -464,21 +469,16 @@ export function createAutoGenerate({ signal } = {}) {
       if (!disposed) paint(data);
     } catch (exception) {
       showError("Could not " + action + " session", exception);
-      healthy = false;
+      // A 409/429 is a valid server answer (e.g. Safe Mode). Only a transport
+      // failure should paint the whole gateway as unreachable.
+      if (exception.status == null || exception.status === 0) healthy = false;
     } finally { busy = ""; if (!disposed) renderControls(); }
   }
   async function openReport() {
     try {
       reportButton.disabled = true;
       const made = await api.post("/admin/dash/reports/generate", { run_id: runID || "" });
-      const response = await fetch(made.url, {
-        headers: { Authorization: "Bearer " + getKey() }, signal: controller.signal,
-      });
-      if (!response.ok) throw new Error("HTTP " + response.status);
-      const blob = new Blob([await response.text()], { type: "text/html" });
-      const url = URL.createObjectURL(blob);
-      window.open(url, "_blank", "noopener,noreferrer");
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      await openReportTab(made.url, { signal: controller.signal });
       toast("HTML report opened", "ok");
     } catch (exception) {
       if (exception.name !== "AbortError") showError("Could not open report", exception);
@@ -492,9 +492,12 @@ export function createAutoGenerate({ signal } = {}) {
     const left = Math.max(0, Math.ceil((rateLock.unlock_at - Date.now()) / 1000));
     if (left <= 0) { rateLock.active = false; ratelimitNote.hidden = true; renderControls(); return; }
     rateLock.seconds_left = left;
-    const until = new Date(rateLock.unlock_at).toLocaleTimeString();
-    ratelimitNote.textContent = "Safe Mode: محدودیت IP تا " + until
-      + " (" + left + " ثانیه). تلاش جدیدی شروع نمیشود.";
+    const until = new Date(rateLock.unlock_at).toLocaleString();
+    const hours = Math.floor(left / 3600);
+    const minutes = Math.floor((left % 3600) / 60);
+    const human = hours ? hours + "h " + minutes + "m" : minutes + "m " + (left % 60) + "s";
+    ratelimitNote.textContent = "Safe Mode: محدودیت ثبت‌نام روی IP فعال است. "
+      + "تا " + until + " (" + human + " دیگر) هیچ تلاش جدیدی شروع نمی‌شود.";
     ratelimitNote.hidden = false;
   }
 

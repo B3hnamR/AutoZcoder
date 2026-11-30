@@ -1542,3 +1542,84 @@
 
 .ov-loading { display: grid; gap: var(--s-3); }
 .ov-loading .skeleton { height: 14px; }
+
+/* ---- polish pass: account folder, theme picker, tactile surfaces -------- */
+.accounts-folder {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s-3);
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--surface-2) 72%, transparent);
+}
+.accounts-folder__label {
+  color: var(--fg-muted);
+  font-size: var(--text-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.accounts-folder__path {
+  min-width: 0;
+  max-width: min(62ch, 100%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+  font-size: var(--text-xs);
+}
+
+.theme-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 0 var(--s-1);
+}
+.theme-picker__label {
+  color: var(--fg-faint);
+  font-size: var(--text-xs);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.theme-picker select {
+  height: 28px;
+  max-width: 132px;
+  padding: 0 24px 0 var(--s-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  color: var(--fg);
+  font-size: var(--text-xs);
+}
+.theme-picker select:hover { border-color: var(--border-strong); }
+.theme-picker select:focus-visible { box-shadow: var(--focus-ring); outline: none; }
+@media (max-width: 760px) {
+  .theme-picker__label { display: none; }
+  .theme-picker select { max-width: 110px; }
+}
+
+.card {
+  transition: border-color var(--dur-2) var(--ease-out),
+              box-shadow var(--dur-2) var(--ease-out),
+              transform var(--dur-2) var(--ease-out);
+}
+.card:hover {
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+  box-shadow: var(--shadow-md);
+}
+.metric {
+  transition: border-color var(--dur-2) var(--ease-out),
+              transform var(--dur-2) var(--ease-out);
+}
+.metric:hover {
+  border-color: color-mix(in srgb, var(--accent) 24%, var(--border));
+  transform: translateY(-1px);
+}
+.btn { letter-spacing: 0.005em; }
+.btn--primary:not(:disabled) {
+  background-size: 140% 140%;
+  background-position: 0% 50%;
+}
+.btn--primary:hover:not(:disabled) { background-position: 100% 50%; }
+.badge { font-weight: var(--weight-semibold); letter-spacing: 0.01em; }

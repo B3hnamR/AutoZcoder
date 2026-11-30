@@ -566,3 +566,44 @@ def test_doctor_output_never_contains_live_secrets(monkeypatch):
     blob = str(checks)
     assert "cfat_secret123" not in blob
     assert "supersecret" not in blob
+
+
+# ---- safe-mode HTTP contract --------------------------------------------- #
+
+def test_guard_rate_limit_returns_409(tmp_path):
+    import json, time
+    from fastapi import HTTPException
+    from zcode_gateway.api_dash import _guard_rate_limit
+    (tmp_path / "rate_limit.json").write_text(json.dumps({
+        "unlock_at": time.time() + 3600,
+        "retry_after_seconds": 3600,
+        "scope": "signup:ip",
+    }), encoding="utf-8")
+    try:
+        _guard_rate_limit(tmp_path)
+    except HTTPException as exc:
+        assert exc.status_code == 409
+        assert "rate limit" in exc.detail.lower()
+    else:
+        raise AssertionError("Safe Mode should block start/resume with 409")
+
+
+def test_rate_limit_status_has_human_countdown(tmp_path):
+    import json, time
+    from zcode_gateway import rate_limit
+    (tmp_path / "rate_limit.json").write_text(json.dumps({
+        "unlock_at": time.time() + 3700,
+        "retry_after_seconds": 3700,
+        "scope": "signup:ip",
+    }), encoding="utf-8")
+    state = rate_limit.status(tmp_path)
+    assert state["active"] is True
+    assert "1h" in state["seconds_left_human"]
+    assert state["unlock_at_iso"]
+
+
+def test_doctor_checks_generator_packages_not_gateway_yaml():
+    from zcode_gateway import config_doctor as cd
+    assert "yaml" not in cd.REQUIRED_PACKAGES
+    assert "ddddocr" in cd.REQUIRED_PACKAGES
+    assert "playwright" in cd.REQUIRED_PACKAGES

@@ -2,10 +2,11 @@
 // making the user read five different tabs. No secret is ever rendered here.
 
 import { el, fill } from "../core/dom.js";
-import { api, getKey } from "../core/api.js";
+import { api } from "../core/api.js";
 import { toast } from "../core/toast.js";
 import { card, button, badge } from "../core/ui.js";
 import * as theme from "../core/theme.js";
+import { openReport } from "../core/report.js";
 
 const DOCTOR = "/admin/dash/doctor";
 const REPORTS = "/admin/dash/reports";
@@ -76,13 +77,7 @@ export function mount({ root, signal }) {
     onClick: async () => {
       try {
         const made = await api.post(REPORTS + "/generate", { run_id: "" }, { signal });
-        const response = await fetch(made.url, {
-          headers: { Authorization: "Bearer " + getKey() }, signal,
-        });
-        if (!response.ok) throw new Error("HTTP " + response.status);
-        const url = URL.createObjectURL(new Blob([await response.text()], { type: "text/html" }));
-        window.open(url, "_blank", "noopener,noreferrer");
-        setTimeout(() => URL.revokeObjectURL(url), 60000);
+        await openReport(made.url, { signal });
         await loadReports();
       } catch (error) { toast("Report failed: " + error.message, "err"); }
     },
@@ -96,6 +91,10 @@ export function mount({ root, signal }) {
         ? rows.map((row) => el("div", { class: "row row--tight" }, [
             el("span", { class: "mono text-sm", text: row.name }),
             el("span", { class: "muted text-xs", text: (row.size / 1024).toFixed(1) + " KB" }),
+            el("span", { class: "spacer" }),
+            button({ label: "Open", variant: "quiet",
+                     onClick: () => openReport(REPORTS + "/file/" + encodeURIComponent(row.name), { signal })
+                       .catch((error) => toast("Report failed: " + error.message, "err")) }),
           ]))
         : el("p", { class: "auto-note", text: "No HTML reports yet. Generate one from Auto Generate or here." }));
     } catch (_) { /* the doctor call below reports reachability */ }

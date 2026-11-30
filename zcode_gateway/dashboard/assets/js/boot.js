@@ -193,8 +193,19 @@ function wireLogin(onSuccess) {
 
 function wireChrome() {
   const themeBtn = $("#theme-toggle");
-  const paintTheme = () => fill(themeBtn, icon(theme.isLight() ? ICONS.moon : ICONS.sun));
+  const themeSelect = $("#theme-select");
+  if (themeSelect) {
+    for (const [value, label] of Object.entries(theme.LABELS)) {
+      themeSelect.add(new Option(label, value));
+    }
+  }
+  const paintTheme = () => {
+    fill(themeBtn, icon(theme.isLight() ? ICONS.moon : ICONS.sun));
+    if (themeSelect) themeSelect.value = theme.current();
+    themeBtn.title = "Theme: " + theme.LABELS[theme.current()] + " — click to cycle";
+  };
   themeBtn.addEventListener("click", () => { theme.toggle(); paintTheme(); });
+  themeSelect?.addEventListener("change", () => { theme.apply(themeSelect.value); paintTheme(); });
   paintTheme();
 
   fill($("#btn-refresh"), icon(ICONS.refresh));

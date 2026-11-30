@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 import sys
 import threading
 import tempfile
@@ -1757,6 +1758,78 @@ async def doctor_repair(request: Request, body: dict = Body(default={}),
     return {"check": check, "actions": actions}
 
 
+@router.get("/admin/dash/accounts-folder")
+async def accounts_folder_get(request: Request, key: str = Depends(admin_key)) -> dict:
+    """Where snapshots live for this install (portable vs Program Files)."""
+    from .paths import find_accounts_dir
+    folder = find_accounts_dir()
+    try:
+        count = sum(1 for p in folder.glob("*.txt") if p.is_file())
+    except OSError:
+        count = 0
+    return {"path": str(folder), "exists": folder.is_dir(), "count": count}
+
+
+@router.post("/admin/dash/accounts-folder/open")
+async def accounts_folder_open(request: Request, key: str = Depends(admin_key)) -> dict:
+    """Open the accounts folder in the desktop file manager (local only)."""
+    if not peer_is_local(request):
+        raise HTTPException(status_code=403, detail="only a local dashboard may open folders")
+    from .paths import find_accounts_dir
+    folder = find_accounts_dir()
+    if not folder.is_dir():
+        raise HTTPException(status_code=404, detail="accounts folder does not exist yet")
+    if os.name != "nt":
+        raise HTTPException(status_code=400, detail="folder opening is only wired for Windows")
+    try:
+        os.startfile(str(folder))  # type: ignore[attr-defined]
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"could not open folder: {exc.__class__.__name__}") from None
+    return {"ok": True, "path": str(folder)}
+
+
+@router.post("/admin/dash/accounts/import-folder")
+async def accounts_import_folder(request: Request, body: dict = Body(default={}),
+                                 key: str = Depends(admin_key)) -> dict:
+    """Copy snapshot .txt files from an existing folder into this install.
+
+    Read-only on the source folder: files are copied, never moved or changed.
+    """
+    from .paths import find_accounts_dir
+    from .accounts_dir import parse_snapshot
+    raw = str((body or {}).get("path") or "").strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail="paste the folder that holds the .txt snapshots")
+    source = Path(raw).expanduser()
+    if not source.is_dir():
+        raise HTTPException(status_code=404, detail="that folder does not exist")
+    dest = find_accounts_dir()
+    dest.mkdir(parents=True, exist_ok=True)
+    copied = skipped = invalid = 0
+    for path in sorted(source.glob("*.txt")):
+        try:
+            fields = parse_snapshot(path)
+        except Exception:
+            invalid += 1
+            continue
+        if not fields.get("access_token"):
+            invalid += 1
+            continue
+        target = dest / path.name
+        try:
+            if target.exists() and target.stat().st_mtime >= path.stat().st_mtime:
+                skipped += 1
+                continue
+            shutil.copy2(path, target)
+            copied += 1
+        except OSError:
+            invalid += 1
+    from .api_admin import reload_pool_from_disk
+    loaded = await reload_pool_from_disk(get_state(request))
+    return {"copied": copied, "skipped": skipped, "invalid": invalid,
+            "folder": str(dest), "pool": loaded}
+
+
 @router.get("/admin/dash/reports")
 async def reports_list(request: Request, key: str = Depends(admin_key)) -> dict:
     from .run_report import list_reports
@@ -1886,6 +1959,20 @@ async def generator_vpn_settings(request: Request, kind: str, body: dict = Body(
     return await _vpn_action(_vpn_pool(request, kind).set_settings, body)
 
 
+def _guard_rate_limit(data_dir: Path) -> None:
+    """Turn Safe Mode into a clear 409 instead of an unhandled 500.
+
+    The old call let RuntimeError escape before the endpoint's try block, so
+    the dashboard showed "Internal Server Error" and then marked the gateway
+    unreachable even though only the signup route was rate-limited.
+    """
+    from .rate_limit import guard
+    try:
+        guard(data_dir)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
 @router.post("/admin/dash/generator/start")
 async def generator_start(request: Request, body: dict = Body(default={}),
                           key: str = Depends(admin_key)) -> dict:
@@ -1895,8 +1982,7 @@ async def generator_start(request: Request, body: dict = Body(default={}),
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail="count must be an integer") from None
     count = max(1, min(count, 10))
-    from .rate_limit import guard
-    guard(_runtime_data_dir(request))
+    _guard_rate_limit(_runtime_data_dir(request))
     mgr = _generator(request)
 
     def _emit(line: str) -> None:
@@ -1945,8 +2031,7 @@ async def auto_generate_action(request: Request, action: str, key: str = Depends
     if action not in ("start", "pause", "resume", "stop"):
         raise HTTPException(404, "Unknown Auto Generate action")
     if action in ("start", "resume"):
-        from .rate_limit import guard
-        guard(_runtime_data_dir(request))
+        _guard_rate_limit(_runtime_data_dir(request))
     manager = _generator(request)
     controller = manager.auto_generate
     try:

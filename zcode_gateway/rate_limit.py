@@ -69,6 +69,16 @@ def scan(data_dir: Path) -> dict:
     return status(data_dir)
 
 
+def _human_left(seconds: int) -> str:
+    hours, rest = divmod(max(0, int(seconds)), 3600)
+    minutes = rest // 60
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m {rest % 60}s"
+    return f"{rest}s"
+
+
 def status(data_dir: Path) -> dict:
     """Current Safe Mode status. Never includes tokens, emails or paths beyond a log name."""
     path = _state_path(data_dir)
@@ -83,15 +93,25 @@ def status(data_dir: Path) -> dict:
     unlock = float(record.get("unlock_at") or 0)
     left = max(0, int(unlock - time.time()))
     active = left > 0
+    scope = str(record.get("scope") or "")
+    message = ""
+    if active:
+        message = ("Provider rate limit is active"
+                   + (f" ({scope})" if scope else "")
+                   + ". No attempts can start until "
+                   + time.strftime("%Y-%m-%d %H:%M", time.localtime(unlock))
+                   + f" — {_human_left(left)} left.")
     return {
         "active": active,
         "seconds_left": left if active else 0,
+        "seconds_left_human": _human_left(left) if active else "",
         "unlock_at": unlock,
-        "scope": str(record.get("scope") or ""),
+        "unlock_at_iso": (time.strftime("%Y-%m-%dT%H:%M:%S",
+                                       time.localtime(unlock)) if active else ""),
+        "scope": scope,
         "retry_after_seconds": int(record.get("retry_after_seconds") or 0),
         "source": str(record.get("source") or ""),
-        "message": ("Provider rate limit is active. No attempts can start until "
-                    + time.strftime("%H:%M", time.localtime(unlock))) if active else "",
+        "message": message,
     }
 
 

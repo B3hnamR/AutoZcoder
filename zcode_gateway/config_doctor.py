@@ -22,7 +22,11 @@ from urllib.request import Request, urlopen
 from .run_report import redact
 
 TIMEOUT = 8
-REQUIRED_PACKAGES = ("playwright", "ddddocr", "cv2", "httpx", "yaml")
+# What the bundled generator actually imports (generator/requirements.txt).
+# yaml/httpx belong to the gateway itself and are already inside the exe; a
+# system Python without them used to make the whole Doctor look blocked.
+REQUIRED_PACKAGES = ("playwright", "ddddocr", "cv2", "PIL", "numpy",
+                     "requests", "urllib3", "certifi", "socks")
 
 
 def result(ok, status, detail="", hint="", fixable=False) -> dict:
@@ -72,8 +76,21 @@ def _http_json(url: str, token: str = "") -> tuple[int, dict | None]:
         return 0, None
 
 
+def _generator_python(python_exe: str = "") -> str:
+    """The interpreter the generator will really use (venv, explicit, PATH).
+
+    Checking a bare `python` on PATH was wrong on packaged installs: the app
+    runs workers with resolve_python(), which prefers its private genenv.
+    """
+    try:
+        from .generator import resolve_python
+        return resolve_python(python_exe)
+    except Exception:
+        return python_exe.strip() or shutil.which("python") or sys.executable
+
+
 def check_python(python_exe: str = "") -> dict:
-    exe = python_exe.strip() or shutil.which("python") or sys.executable
+    exe = _generator_python(python_exe)
     code, output = _run([exe, "--version"])
     version = " ".join(output.split())[:80]
     if code == 0 and version.lower().startswith("python"):
@@ -84,7 +101,7 @@ def check_python(python_exe: str = "") -> dict:
 
 
 def check_packages(python_exe: str = "") -> dict:
-    exe = python_exe.strip() or shutil.which("python") or sys.executable
+    exe = _generator_python(python_exe)
     script = ("import importlib.util,json;print(json.dumps({m:bool(importlib.util.find_spec(m)) "
               "for m in %s}))" % json.dumps(list(REQUIRED_PACKAGES)))
     code, output = _run([exe, "-c", script], timeout=15)
@@ -102,7 +119,7 @@ def check_packages(python_exe: str = "") -> dict:
 
 
 def check_chromium(python_exe: str = "") -> dict:
-    exe = python_exe.strip() or shutil.which("python") or sys.executable
+    exe = _generator_python(python_exe)
     script = ("from playwright.sync_api import sync_playwright\n"
               "with sync_playwright() as p: print(p.chromium.executable_path)")
     code, output = _run([exe, "-c", script], timeout=15)
@@ -260,9 +277,14 @@ def run_doctor(state, pool_snapshot: dict | None = None,
     """Run every check. Safe to call from a worker thread."""
     cfg = getattr(state, "cfg", None)
     gen = getattr(cfg, "generator", None)
-    python_exe = str(getattr(gen, "python_exe", "") or "")
-    configured_dir = str(getattr(gen, "zcodeauto_dir", "") or "")
     mgr = getattr(state, "generator", None)
+    # The manager has already resolved the interpreter workers will spawn with;
+    # checking a different `python` on PATH was the source of false "missing
+    # package" reports on packaged installs.
+    python_exe = str(getattr(mgr, "python_exe", "") or getattr(gen, "python_exe", "") or "")
+    # Prefer the directory the manager actually resolved (the PyInstaller
+    # _MEIPASS path changes on every launch, so the saved value goes stale).
+    configured_dir = str(getattr(mgr, "gen_dir", "") or getattr(gen, "zcodeauto_dir", "") or "")
     if mail_cfg is None:
         mail_cfg = mgr.mail_config() if mgr and hasattr(mgr, "mail_config") else {}
     data_dir = ""
