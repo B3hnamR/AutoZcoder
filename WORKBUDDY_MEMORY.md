@@ -249,3 +249,12 @@
 - دو مدل به آن اضافه شد: `GLM-5.3-Flash` و `GLM-5.4`، با `url=http://127.0.0.1:8788/v1` و همان client key محلی. هر دو tool-call، vision و reasoning را true دارند؛ max input 1,048,576 و max output به‌ترتیب 128k/131k.
 - تست واقعی گیت‌وی: `/v1/models` هر دو مدل را داد، `/v1/chat/completions` (stream و tool call) هر دو 200 بودند.
 - بکاپ قبل از تغییر: `models.json.bak-20261130-102021`. برای دیده شدن در WorkBuddy، کلاینت باید یک‌بار restart شود.
+
+---
+
+### 2026-11-30 11:25 — آپلود بیلد نهایی روی GitHub خود اسماعیل
+- برنچ `artifacts/build-3.0.0` در fork `Esmail-sarhadi/AutoZcoder` ساخته شد (anchor برای release).
+- Release عمومی پیش‌نمایش: tag `v3.0.0-build` — https://github.com/Esmail-sarhadi/AutoZcoder/releases/tag/v3.0.0-build
+- فایل‌ها: `ZcodeGateway-Setup-3.0.0.exe` (103,917,716 bytes) و `ZcodeGateway-portable.exe` (102,577,763 bytes).
+- SHA-256 (دستگاه محلی): Setup `2014fd15538823a2…`، Portable `d3494757de9cbcb0…` (کاربر می‌تواند با `certutil -hashfile` چک کند).
+- API release از همان credential یار `git credential fill` استفاده کرد؛ توکن چاپ نشد.
