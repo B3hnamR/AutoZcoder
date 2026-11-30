@@ -478,7 +478,7 @@ export function createAutoGenerate({ signal } = {}) {
     try {
       reportButton.disabled = true;
       const made = await api.post("/admin/dash/reports/generate", { run_id: runID || "" });
-      await openReportTab(made.url, { signal: controller.signal });
+      await openReportTab(made.name, { signal: controller.signal });
       toast("HTML report opened", "ok");
     } catch (exception) {
       if (exception.name !== "AbortError") showError("Could not open report", exception);

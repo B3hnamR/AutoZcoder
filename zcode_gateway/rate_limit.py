@@ -12,12 +12,34 @@ import time
 from pathlib import Path
 
 STATE_FILE = "rate_limit.json"
+ENABLED_FILE = "safe_mode.json"
 RETRY_RE = re.compile(r"retry_after_seconds[\"':\s]+(\d+)")
 SCOPE_RE = re.compile(r"scope[\"':\s]+([A-Za-z0-9_:.-]+)")
 
 
 def _state_path(data_dir: Path) -> Path:
     return Path(data_dir) / STATE_FILE
+
+
+def enabled(data_dir: Path) -> bool:
+    """Manual switch; Safe Mode is on unless the user explicitly turns it off."""
+    path = Path(data_dir) / ENABLED_FILE
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        return value.get("enabled") is not False
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
+def set_enabled(data_dir: Path, value: bool) -> bool:
+    path = Path(data_dir) / ENABLED_FILE
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"enabled": bool(value)}, sort_keys=True),
+                        encoding="utf-8")
+    except OSError:
+        pass
+    return bool(value)
 
 
 def scan(data_dir: Path) -> dict:
@@ -102,6 +124,7 @@ def status(data_dir: Path) -> dict:
                    + time.strftime("%Y-%m-%d %H:%M", time.localtime(unlock))
                    + f" — {_human_left(left)} left.")
     return {
+        "enabled": enabled(data_dir),
         "active": active,
         "seconds_left": left if active else 0,
         "seconds_left_human": _human_left(left) if active else "",
@@ -117,6 +140,8 @@ def status(data_dir: Path) -> dict:
 
 def guard(data_dir: Path) -> None:
     """Raise RuntimeError when Safe Mode blocks a new run."""
+    if not enabled(data_dir):
+        return
     state = status(data_dir)
     if state["active"]:
         raise RuntimeError(state["message"])

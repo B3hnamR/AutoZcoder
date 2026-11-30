@@ -1,33 +1,22 @@
-// Open an authenticated HTML report in a real tab.
+// Open a report in the real default browser.
 //
-// window.open() after an awaited fetch is treated as a popup and blocked by
-// Chrome/Edge. Opening the blank tab synchronously (inside the click handler)
-// keeps the user gesture, then we replace its location with the fetched blob.
+// The dashboard can run inside WebView2, which hands blob: URLs to the OS
+// ("Get an app to open this 'blob' link"). We instead ask the local gateway
+// for a short-lived http URL and let the server call webbrowser.open(), so
+// Chrome/Edge/Firefox is used directly. If that fails, a normal tab is the
+// fallback — still a real URL, never a blob.
 
-import { getKey } from "./api.js";
+import { api } from "./api.js";
 
-export async function openReport(url, { signal } = {}) {
-  const tab = window.open("", "_blank");
+export async function openReport(name, { signal } = {}) {
+  const opened = await api.post(
+    "/admin/dash/reports/open/" + encodeURIComponent(name), {}, { signal });
+  if (opened?.ok) return opened;
+  const link = await api.get(
+    "/admin/dash/reports/link/" + encodeURIComponent(name), { signal });
+  const tab = window.open(link.url, "_blank");
   if (!tab) {
-    throw new Error("Popup blocked — allow popups for this page, then retry");
+    throw new Error("مرورگر باز نشد — یک مرورگر پیش‌فرض انتخاب کن و دوباره امتحان کن");
   }
-  try {
-    tab.document.write(
-      "<!doctype html><meta charset='utf-8'><title>Loading report…</title>"
-      + "<body style='margin:0;display:grid;place-items:center;height:100vh;"
-      + "font:14px system-ui;background:#0b0d11;color:#aab'>Loading report…</body>");
-    tab.document.close();
-    const response = await fetch(url, {
-      headers: { Authorization: "Bearer " + getKey() },
-      signal,
-    });
-    if (!response.ok) throw new Error("HTTP " + response.status);
-    const blob = new Blob([await response.text()], { type: "text/html" });
-    const objectUrl = URL.createObjectURL(blob);
-    tab.location.replace(objectUrl);
-    setTimeout(() => URL.revokeObjectURL(objectUrl), 120000);
-  } catch (error) {
-    try { tab.close(); } catch (_) { /* already gone */ }
-    throw error;
-  }
+  return link;
 }

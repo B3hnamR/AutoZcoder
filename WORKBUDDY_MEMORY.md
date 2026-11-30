@@ -231,3 +231,13 @@
 - Doctor: به‌جای `mail_config()` ماسک‌شده از `mail_cfg` زنده استفاده می‌کند؛ پکیج‌ها با interpreter واقعی worker (`mgr.python_exe`) و لیست واقعی generator چک می‌شوند (yaml حذف شد)؛ مسیر generator از `mgr.gen_dir` خوانده می‌شود تا `_MEI...` قدیمی false negative ندهد.
 - UI: انتخابگر تم در topbar، دکمه/کارت/بج صیقل‌خورده، نوار «Accounts folder» با Copy/Open، و دکمه «Import folder» در Accounts.
 - تست‌ها: `61 passed`. Setup نهایی: `.local\dist\ZcodeGateway-Setup-3.0.0.exe`. اپ نصب‌شده فعلاً exe قدیمی دارد؛ برای اعمال این فیکس‌ها Setup جدید باید اجرا شود.
+
+---
+
+### 2026-11-30 09:35 — گزارش در مرورگر واقعی، کلید Safe Mode، ۱۰ تم و انیمیشن
+- علت «Get an app to open this 'blob' link»: WebView2 لینک `blob:` را به ویندوز می‌دهد، نه به مرورگر. حالا گزارش با یک URL کوتاه‌عمر (`/reports/view/<token>`) و فراخوانی `webbrowser.open()` در **مرورگر پیش‌فرض** باز می‌شود؛ fallback هم تب واقعی است، نه blob.
+- Safe Mode دستی: فایل `generator-data/safe_mode.json` + API `GET/POST /admin/dash/safe-mode`؛ کارت «Safe Mode» در Config Doctor با چک‌باکس و تأیید. خاموش کردن فقط قفل محلی را برمی‌دارد؛ محدودیت provider را تغییر نمی‌دهد.
+- ۵ تم جدید (Ocean, Forest, Sunset, Nord, Cyber) به ۵ تم قبلی اضافه شد؛ مجموع ۱۰ تم. انتخابگر تم در topbar و Doctor.
+- انیمیشن‌ها: ورود view، بالا آمدن کارت‌ها با stagger، breathe لوگو، pulse وضعیت، shine دکمه primary؛ با `prefers-reduced-motion` غیرفعال می‌شوند.
+- تست نهایی روی exe ایزوله: `doctor overall=ok`، `link + /reports/view` = 200، `open` = ok، `safe-mode` off/on کار کرد، تم‌های جدید در باندل هستند. `63 passed`.
+- Setup نهایی دوباره ساخته شد (`.local\dist\ZcodeGateway-Setup-3.0.0.exe`).

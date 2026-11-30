@@ -1623,3 +1623,56 @@
 }
 .btn--primary:hover:not(:disabled) { background-position: 100% 50%; }
 .badge { font-weight: var(--weight-semibold); letter-spacing: 0.01em; }
+
+/* ---- motion: make the console feel alive, not busy --------------------- */
+@keyframes view-enter {
+  from { opacity: 0; transform: translateY(7px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes card-rise {
+  from { opacity: 0; transform: translateY(8px) scale(.997); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes brand-breathe {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 0%, transparent); }
+  50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--accent) 10%, transparent); }
+}
+@keyframes dot-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .45; }
+}
+@keyframes shine-sweep {
+  from { transform: translateX(-120%) skewX(-18deg); }
+  to { transform: translateX(240%) skewX(-18deg); }
+}
+
+.view__inner { animation: view-enter var(--dur-3) var(--ease-out) both; }
+.card { animation: card-rise var(--dur-3) var(--ease-out) both; }
+.grid > .card:nth-child(2) { animation-delay: 35ms; }
+.grid > .card:nth-child(3) { animation-delay: 70ms; }
+.grid > .card:nth-child(4) { animation-delay: 105ms; }
+.grid > .card:nth-child(5) { animation-delay: 140ms; }
+.grid > .card:nth-child(6) { animation-delay: 175ms; }
+.brand__mark { animation: brand-breathe 6.5s ease-in-out infinite; }
+.chip .dot { animation: dot-pulse 2.6s ease-in-out infinite; }
+
+.btn--primary { position: relative; overflow: hidden; }
+.btn--primary::before {
+  content: "";
+  position: absolute;
+  inset: -20% auto -20% 0;
+  width: 38%;
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / .28), transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+.btn--primary:hover:not(:disabled)::before {
+  opacity: 1;
+  animation: shine-sweep .7s var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .view__inner, .card, .brand__mark, .chip .dot { animation: none !important; }
+  .btn, .card, .metric { transition: none !important; }
+  .btn--primary:hover:not(:disabled)::before { animation: none; opacity: 0; }
+}

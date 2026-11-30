@@ -3,13 +3,19 @@
 // localStorage (not sessionStorage) — a look preference should survive a restart.
 
 const STORAGE = "gw-theme";
-export const THEMES = ["dark", "light", "midnight", "sepia", "contrast"];
+export const THEMES = ["dark", "light", "midnight", "sepia", "contrast",
+                       "ocean", "forest", "sunset", "nord", "cyber"];
 export const LABELS = {
   dark: "Dark",
   light: "Light",
   midnight: "Midnight blue",
   sepia: "Sepia (warm light)",
   contrast: "High contrast",
+  ocean: "Ocean depth",
+  forest: "Forest night",
+  sunset: "Sunset neon",
+  nord: "Nord daylight",
+  cyber: "Cyber lime",
 };
 const root = document.documentElement;
 

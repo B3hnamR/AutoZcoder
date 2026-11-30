@@ -11,11 +11,13 @@ import asyncio
 import json
 import logging
 import os
+import secrets
 import shutil
 import sys
 import threading
 import tempfile
 import time
+import webbrowser
 import math
 from functools import wraps
 from pathlib import Path
@@ -34,6 +36,24 @@ from .peer import peer_is_local
 log = logging.getLogger("zcode_gateway.dash")
 
 router = APIRouter(tags=["dashboard"])
+
+# Short-lived, single-purpose links so an HTML report can open in the real
+# default browser. A browser tab cannot send the admin Authorization header,
+# and a blob: URL is handed to the OS by WebView2 (Windows asks "get an app").
+_REPORT_LINKS: dict[str, tuple[str, float]] = {}
+_REPORT_LINKS_LOCK = threading.Lock()
+_REPORT_LINK_TTL = 600
+
+
+def _new_report_link(name: str) -> str:
+    token = secrets.token_urlsafe(24)
+    now = time.time()
+    with _REPORT_LINKS_LOCK:
+        for key, (_, expiry) in list(_REPORT_LINKS.items()):
+            if expiry <= now:
+                _REPORT_LINKS.pop(key, None)
+        _REPORT_LINKS[token] = (name, now + _REPORT_LINK_TTL)
+    return token
 
 def _dash_dir() -> Path:
     """Bundle-aware: PyInstaller unpacks data to sys._MEIPASS."""
@@ -1698,6 +1718,25 @@ async def generator_rate_limit(request: Request, key: str = Depends(admin_key)) 
     return {**status(data_dir), "notice": compliance_notice()}
 
 
+@router.get("/admin/dash/safe-mode")
+async def safe_mode_get(request: Request, key: str = Depends(admin_key)) -> dict:
+    from .rate_limit import compliance_notice, scan, status
+    data_dir = _runtime_data_dir(request)
+    scan(data_dir)
+    return {**status(data_dir), "notice": compliance_notice()}
+
+
+@router.post("/admin/dash/safe-mode")
+async def safe_mode_set(request: Request, body: dict = Body(default={}),
+                        key: str = Depends(admin_key)) -> dict:
+    """Turn the local guard off/on. It never changes the provider's own limit."""
+    from .rate_limit import compliance_notice, scan, set_enabled, status
+    data_dir = _runtime_data_dir(request)
+    set_enabled(data_dir, bool((body or {}).get("enabled", True)))
+    scan(data_dir)
+    return {**status(data_dir), "notice": compliance_notice()}
+
+
 def _doctor_mail_cfg(mgr) -> dict:
     """Live mail settings for internal health probes.
 
@@ -1845,16 +1884,63 @@ async def reports_generate(request: Request, body: dict = Body(default={}),
     return {"name": path.name, "url": "/admin/dash/reports/file/" + path.name}
 
 
-@router.get("/admin/dash/reports/file/{name}")
-async def reports_file(request: Request, name: str,
-                       key: str = Depends(admin_key)) -> HTMLResponse:
+def _report_file(request: Request, name: str) -> Path:
     import re
     if not re.fullmatch(r"run_[A-Za-z0-9_-]+\.html", name):
         raise HTTPException(status_code=400, detail="invalid report name")
     path = _runtime_data_dir(request) / "reports" / name
     if not path.is_file():
         raise HTTPException(status_code=404, detail="report not found")
+    return path
+
+
+@router.get("/admin/dash/reports/file/{name}")
+async def reports_file(request: Request, name: str,
+                       key: str = Depends(admin_key)) -> HTMLResponse:
+    path = _report_file(request, name)
     return HTMLResponse(path.read_text(encoding="utf-8"))
+
+
+@router.get("/admin/dash/reports/link/{name}")
+async def reports_link(request: Request, name: str,
+                       key: str = Depends(admin_key)) -> dict:
+    """Create a short-lived browser URL (the tab cannot send our auth header)."""
+    _report_file(request, name)
+    return {"name": name, "url": "/reports/view/" + _new_report_link(name)}
+
+
+@router.post("/admin/dash/reports/open/{name}")
+async def reports_open_external(request: Request, name: str,
+                                key: str = Depends(admin_key)) -> dict:
+    """Open the report in the OS default browser (Chrome, Edge, Firefox...)."""
+    _report_file(request, name)
+    token = _new_report_link(name)
+    base = str(request.base_url).rstrip("/")
+    url = base + "/reports/view/" + token
+    opened = False
+    try:
+        opened = bool(webbrowser.open(url))
+    except Exception:
+        opened = False
+    return {"ok": opened, "url": url, "name": name}
+
+
+@router.get("/reports/view/{token}", include_in_schema=False)
+async def reports_view(request: Request, token: str) -> HTMLResponse:
+    """Public, token-scoped report view; expires after a few minutes."""
+    now = time.time()
+    with _REPORT_LINKS_LOCK:
+        entry = _REPORT_LINKS.get(token)
+        if entry and entry[1] <= now:
+            _REPORT_LINKS.pop(token, None)
+            entry = None
+    if not entry:
+        raise HTTPException(status_code=404, detail="report link expired; generate a new one")
+    path = _runtime_data_dir(request) / "reports" / entry[0]
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="report not found")
+    return HTMLResponse(path.read_text(encoding="utf-8"),
+                        headers={"Cache-Control": "no-store"})
 
 
 @router.get("/admin/dash/generator/status")

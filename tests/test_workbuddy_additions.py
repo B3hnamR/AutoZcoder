@@ -607,3 +607,32 @@ def test_doctor_checks_generator_packages_not_gateway_yaml():
     assert "yaml" not in cd.REQUIRED_PACKAGES
     assert "ddddocr" in cd.REQUIRED_PACKAGES
     assert "playwright" in cd.REQUIRED_PACKAGES
+
+
+# ---- manual Safe Mode switch --------------------------------------------- #
+
+def test_safe_mode_can_be_disabled(tmp_path):
+    import json, time
+    from zcode_gateway import rate_limit
+    (tmp_path / "rate_limit.json").write_text(json.dumps({
+        "unlock_at": time.time() + 3600, "retry_after_seconds": 3600,
+        "scope": "signup:ip",
+    }), encoding="utf-8")
+    assert rate_limit.status(tmp_path)["active"] is True
+    assert rate_limit.enabled(tmp_path) is True
+    rate_limit.set_enabled(tmp_path, False)
+    assert rate_limit.enabled(tmp_path) is False
+    rate_limit.guard(tmp_path)  # must not raise when manually disabled
+    state = rate_limit.status(tmp_path)
+    assert state["enabled"] is False
+    rate_limit.set_enabled(tmp_path, True)
+    assert rate_limit.enabled(tmp_path) is True
+
+
+def test_report_link_store_is_short_lived():
+    from zcode_gateway import api_dash
+    token = api_dash._new_report_link("run_test.html")
+    assert token
+    entry = api_dash._REPORT_LINKS[token]
+    assert entry[0] == "run_test.html"
+    assert entry[1] > 0

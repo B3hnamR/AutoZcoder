@@ -37,6 +37,9 @@ export function mount({ root, signal }) {
   const checks = el("div", { class: "doctor-grid" });
   const reportBox = el("div", { class: "doctor-reports" });
   const busy = el("p", { class: "auto-note", hidden: true, text: "Checking…" });
+  const safeToggle = el("input", { type: "checkbox", id: "safe-mode-toggle" });
+  const safeState = el("p", { class: "auto-note", text: "Checking Safe Mode…" });
+  let safeMode = { enabled: true, active: false, seconds_left: 0, message: "" };
 
   const repairAll = button({
     label: "Repair what is safe", variant: "primary",
@@ -64,7 +67,7 @@ export function mount({ root, signal }) {
 
   const appearance = card({
     title: "Appearance",
-    desc: "Dark, light, midnight, sepia and high-contrast. Saved on this device.",
+    desc: "Ten looks: dark, light, midnight, sepia, contrast, ocean, forest, sunset, nord and cyber. Saved on this device.",
     body: el("div", { class: "row" }, [
       el("label", { class: "field__label", text: "Colour theme" }), themeSelect,
       el("span", { class: "spacer" }),
@@ -77,7 +80,7 @@ export function mount({ root, signal }) {
     onClick: async () => {
       try {
         const made = await api.post(REPORTS + "/generate", { run_id: "" }, { signal });
-        await openReport(made.url, { signal });
+        await openReport(made.name, { signal });
         await loadReports();
       } catch (error) { toast("Report failed: " + error.message, "err"); }
     },
@@ -93,7 +96,7 @@ export function mount({ root, signal }) {
             el("span", { class: "muted text-xs", text: (row.size / 1024).toFixed(1) + " KB" }),
             el("span", { class: "spacer" }),
             button({ label: "Open", variant: "quiet",
-                     onClick: () => openReport(REPORTS + "/file/" + encodeURIComponent(row.name), { signal })
+                     onClick: () => openReport(row.name, { signal })
                        .catch((error) => toast("Report failed: " + error.message, "err")) }),
           ]))
         : el("p", { class: "auto-note", text: "No HTML reports yet. Generate one from Auto Generate or here." }));
@@ -118,6 +121,54 @@ export function mount({ root, signal }) {
     });
   }
 
+  async function loadSafeMode() {
+    try {
+      safeMode = await api.get("/admin/dash/safe-mode", { signal });
+    } catch (_) { /* the doctor summary already reports reachability */ }
+    safeToggle.checked = safeMode.enabled !== false;
+    if (safeMode.enabled === false) {
+      safeState.textContent = "Off — new attempts are allowed, but the provider can still reject them.";
+      safeState.className = "auto-note text-warn";
+    } else if (safeMode.active) {
+      safeState.textContent = safeMode.message || "Rate limit active.";
+      safeState.className = "auto-note text-warn";
+    } else {
+      safeState.textContent = "On — no active rate limit. New attempts are allowed.";
+      safeState.className = "auto-note text-sm";
+    }
+  }
+
+  safeToggle.addEventListener("change", async () => {
+    const want = safeToggle.checked;
+    if (!want && !window.confirm(
+      "Safe Mode جلوی تلاش‌های تکراری در زمان rate-limit را می‌گیرد.\n\n"
+      + "خاموش کردنش محدودیت z.ai را برنمی‌دارد؛ فقط اپ دیگر جلوی تو را نمی‌گیرد "
+      + "و ممکن است ایمیل/سهمیه هدر برود. مطمئنی؟")) {
+      safeToggle.checked = true;
+      return;
+    }
+    try {
+      await api.post("/admin/dash/safe-mode", { enabled: want }, { signal });
+      toast(want ? "Safe Mode روشن شد" : "Safe Mode خاموش شد", want ? "ok" : "warn");
+      await loadSafeMode();
+    } catch (error) {
+      safeToggle.checked = !want;
+      toast("تغییر Safe Mode نشد: " + error.message, "err");
+    }
+  });
+
+  const safeCard = card({
+    title: "Safe Mode",
+    desc: "یک قفل محلی؛ محدودیت خود provider را تغییر نمی‌دهد.",
+    body: el("div", { class: "stack--tight" }, [
+      el("label", { class: "checkline" }, [
+        safeToggle,
+        el("span", { text: "While the provider rate-limits this IP, block new signup attempts" }),
+      ]),
+      safeState,
+    ]),
+  });
+
   async function refresh() {
     try {
       const data = await api.get(DOCTOR, { signal });
@@ -132,6 +183,7 @@ export function mount({ root, signal }) {
     } catch (error) {
       fill(summary, el("p", { class: "auto-error", text: error.message }));
     }
+    await loadSafeMode();
     await loadReports();
   }
 
@@ -140,7 +192,7 @@ export function mount({ root, signal }) {
       el("h2", { class: "auto-subtitle", text: "Config Doctor" }),
       el("p", { class: "auto-note", text: "From the log you sent: German locale and a small browser fingerprint were fine; the blockers were captcha timeouts and an IP rate limit. These checks tell you what is ready right now." }),
       el("p", { class: "auto-note text-sm", text: "ساخت انبوه اکانت و دور زدن محدودیتها بر خلاف قوانین سرویسدهنده است." }),
-      busy, summary, checks, appearance,
+      busy, summary, checks, safeCard, appearance,
       card({ title: "HTML reports", desc: "Redacted, printable, safe to share.",
              actions: [reportGenerate], body: reportBox }),
     ]),
