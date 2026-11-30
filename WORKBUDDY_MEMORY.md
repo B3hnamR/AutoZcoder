@@ -268,3 +268,11 @@
 - سایت: هیرو با orb های متحرک و گرادیان، اسکرین‌شات‌های واقعی از داشبورد، گالری تم‌ها، quick start با کد، دانلود Setup/Portable با SHA، فوتر. یک‌فایله، بدون build step، فونت Inter + JetBrains Mono.
 - Release `v3.0.0-build` در همین ریپو با هر دو اگزه ساخته و لینک‌های دانلود در سایت به آن وصله.
 - سایت 200 برگرداند (index + تصاویر)؛ لینک‌های دانلود هم 302→200 هستند.
+
+### 2026-11-30 12:30 — README گرافیکی در ریپوی مستقل
+- ریپو `zcode-gateway` بازسازی شد: سورس از پوشه `code/` به ریشه منتقل شد (`git mv`) تا README در صفحه اصلی دیده شود.
+- سه SVG دستساخته اضافه شد: `assets/hero.svg` (۱۲۸۰×۵۲۰: موکاپ داشبورد با health ring، KPI، sparkline، چیپ‌های API و نوار آمار)، `assets/architecture.svg` (دیاگرام جریان: کلاینت‌ها → گیت‌وی → pool → z.ai با خطوط گرادیان و دات‌های وضعیت)، `assets/badges.svg`.
+- README جدید با شیلدز، جدول اسکرین‌شات، تم‌های collapsible، quick start دوزبانه (installer/portable/Linux)، نمونه کد OpenAI، جدول اتصال WorkBuddy و بخش credits/upstream.
+- روی SVG ها با Playwright رندر و بازبینی چشمی شد؛ لیبل `round-robin / quota-aware` که با باکس acct-2 همپوشانی داشت جابجا شد.
+- site-pages هم hero.svg و architecture.svg را گرفت؛ Pages همه 200. Release notes هم بخش Architecture اضافه شد.
+- شاخه‌ها: `main` = کد+README، `site-pages` = سایت. هر دو روی `Esmail-sarhadi/zcode-gateway`.
