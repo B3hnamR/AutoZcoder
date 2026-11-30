@@ -241,3 +241,11 @@
 - انیمیشن‌ها: ورود view، بالا آمدن کارت‌ها با stagger، breathe لوگو، pulse وضعیت، shine دکمه primary؛ با `prefers-reduced-motion` غیرفعال می‌شوند.
 - تست نهایی روی exe ایزوله: `doctor overall=ok`، `link + /reports/view` = 200، `open` = ok، `safe-mode` off/on کار کرد، تم‌های جدید در باندل هستند. `63 passed`.
 - Setup نهایی دوباره ساخته شد (`.local\dist\ZcodeGateway-Setup-3.0.0.exe`).
+
+---
+
+### 2026-11-30 10:20 — اتصال مدل‌های گیت‌وی به WorkBuddy
+- WorkBuddy از Custom Model (OpenAI-compatible) پشتیبانی می‌کند؛ فایل `%USERPROFILE%\.workbuddy-ai\models.json`.
+- دو مدل به آن اضافه شد: `GLM-5.3-Flash` و `GLM-5.4`، با `url=http://127.0.0.1:8788/v1` و همان client key محلی. هر دو tool-call، vision و reasoning را true دارند؛ max input 1,048,576 و max output به‌ترتیب 128k/131k.
+- تست واقعی گیت‌وی: `/v1/models` هر دو مدل را داد، `/v1/chat/completions` (stream و tool call) هر دو 200 بودند.
+- بکاپ قبل از تغییر: `models.json.bak-20261130-102021`. برای دیده شدن در WorkBuddy، کلاینت باید یک‌بار restart شود.
