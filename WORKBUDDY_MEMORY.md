@@ -258,3 +258,13 @@
 - فایل‌ها: `ZcodeGateway-Setup-3.0.0.exe` (103,917,716 bytes) و `ZcodeGateway-portable.exe` (102,577,763 bytes).
 - SHA-256 (دستگاه محلی): Setup `2014fd15538823a2…`، Portable `d3494757de9cbcb0…` (کاربر می‌تواند با `certutil -hashfile` چک کند).
 - API release از همان credential یار `git credential fill` استفاده کرد؛ توکن چاپ نشد.
+
+---
+
+### 2026-11-30 11:50 — ریپوی مستقل + سایت معرفی
+- ریپوی جدید و غیر-fork ساخته شد: **`Esmail-sarhadi/zcode-gateway`** (فورک قبلی AutoZcoder دست‌نخورده ماند).
+  - برنچ `main`: snapshot کامل سورس v3.0.0 (بدون captcha-mint.exe و node_modules — build artifacts).
+  - برنچ `site-pages`: سایت معرفی، GitHub Pages فعال → **https://esmail-sarhadi.github.io/zcode-gateway/**
+- سایت: هیرو با orb های متحرک و گرادیان، اسکرین‌شات‌های واقعی از داشبورد، گالری تم‌ها، quick start با کد، دانلود Setup/Portable با SHA، فوتر. یک‌فایله، بدون build step، فونت Inter + JetBrains Mono.
+- Release `v3.0.0-build` در همین ریپو با هر دو اگزه ساخته و لینک‌های دانلود در سایت به آن وصله.
+- سایت 200 برگرداند (index + تصاویر)؛ لینک‌های دانلود هم 302→200 هستند.
