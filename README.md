@@ -30,6 +30,47 @@ and inspect usage in the web dashboard at `/dash`.
 **Generate when needed.** Optional browser-based account generation, proxy tooling
 and a Cloudflare mail worker live alongside the gateway, not in your client.
 
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/dashboard-overview.png" width="100%" alt="Overview page: health ring, KPIs, quick actions and Safe Mode banner in the dark theme."/>
+      <sub><b>Overview</b> — health ring, KPIs, quick actions</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/accounts.png" width="100%" alt="Accounts page: pool table with per-account state, plan and quota cells."/>
+      <sub><b>Accounts</b> — pool table, quotas, JWT refresh</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/config-doctor.png" width="100%" alt="Config Doctor: eleven health checks with safe one-click repairs and the Safe Mode toggle."/>
+      <sub><b>Config Doctor</b> — 11 checks, safe repairs, Safe Mode</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/auto-generate.png" width="100%" alt="Auto Generate: session controls, worker cards and live log."/>
+      <sub><b>Auto Generate</b> — batch workers, live log, reports</sub>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary><strong>Ten colour themes</strong> — click to see four of them</summary>
+
+<table>
+  <tr>
+    <td width="50%" align="center"><img src="docs/screenshots/theme-light.png" width="100%" alt="Light theme"/><sub>Light</sub></td>
+    <td width="50%" align="center"><img src="docs/screenshots/theme-ocean.png" width="100%" alt="Ocean depth theme"/><sub>Ocean depth</sub></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center"><img src="docs/screenshots/theme-sunset.png" width="100%" alt="Sunset neon theme"/><sub>Sunset neon</sub></td>
+    <td width="50%" align="center"><img src="docs/screenshots/theme-cyber.png" width="100%" alt="Cyber lime theme"/><sub>Cyber lime</sub></td>
+  </tr>
+</table>
+
+Dark · Light · Midnight · Sepia · High contrast · Ocean · Forest · Sunset · Nord · Cyber — saved per device, cycled from the top bar or Config Doctor.
+
+</details>
+
 <p>
   <img src="assets/readme-routing.svg" width="1200" alt="OpenAI and Anthropic clients connect to AutoZCoder with a client key. Its account pool routes requests to the ZCode coding-plan API.">
 </p>
