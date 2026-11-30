@@ -67,6 +67,20 @@ export function openEnvSetup({ auto = false } = {}) {
   const progress = el("p", { class: "field__help", role: "status", "aria-live": "polite",
     text: "Checking Python, packages and Chromium. This may take a few seconds..." });
 
+  function friendlySetupError(raw) {
+    const text = String(raw || "");
+    if (/ResolutionImpossible|dependency.conflict|Could not find a version/i.test(text)) {
+      return "نصب پکیجها گیر کرد: نسخه Python خیلی قدیمی است (مثلاً 3.9). "
+        + "ddddocr و وابستگیهایش به Python 3.10 یا بالاتر نیاز دارند. "
+        + "یک Python 3.10+ نصب کن و در تنظیمات Generator مسیر آن را بده، سپس دوباره Install بزن.";
+    }
+    if (/ddddocr|opencv|onnxruntime/i.test(text)) {
+      return "یکی از پکیجهای تشخیص کپچا نصب نشد. لاگ پایین را ببین؛ "
+        + "معمولاً با Python 3.10+ و تکرار Install حل میشود.";
+    }
+    return text;
+  }
+
   const installBtn = button({ label: "Install missing", variant: "primary" });
   const recheckBtn = button({ label: "Check again", icon: "refresh" });
   const closeBtn = button({ label: "Close", variant: "ghost" });
@@ -81,7 +95,8 @@ export function openEnvSetup({ auto = false } = {}) {
     el("div", { class: "modal__head" }, el("div", { class: "modal__title", text: "Environment setup" })),
     el("div", { class: "modal__body stack" }, [
       el("p", { text: "The account generator needs a real Python, its packages and a Chromium browser. "
-                    + "Checks are read-only. Missing packages/browser downloads can be installed here; Linux OS dependencies may require the server installer." }),
+                    + "Checks are read-only. Missing packages/browser downloads can be installed here; Linux OS dependencies may require the server installer. "
+                    + "Use Python 3.10 or newer — Python 3.9 cannot resolve ddddocr's dependencies." }),
       progress, steps, logPane, errorBox,
     ]),
     el("div", { class: "modal__foot" }, [closeBtn, recheckBtn, installBtn]),
@@ -133,7 +148,7 @@ export function openEnvSetup({ auto = false } = {}) {
         timer = null;
         if (auto && check.all_ok) { toast("Environment ready", "ok"); close(); }
       } else if (st.state === "failed") {
-        errorBox.textContent = st.error || "Installation failed — press Install to retry.";
+        errorBox.textContent = friendlySetupError(st.error || "Installation failed — press Install to retry.");
         errorBox.hidden = false;
       }
     }

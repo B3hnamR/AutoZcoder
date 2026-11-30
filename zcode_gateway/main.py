@@ -25,6 +25,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
+    from zcode_gateway.process_env import normalize_no_proxy
+    normalize_no_proxy()
+
     if not args.config and not os.environ.get("ZCODE_GATEWAY_CONFIG"):
         # tkinter-free bootstrap: on a headless box this must never pull in
         # gui.py (which imports tkinter at module level)

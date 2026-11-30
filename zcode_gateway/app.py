@@ -24,6 +24,7 @@ from .config import Config, load_config
 from .logbuffer import LogBuffer
 from .model_catalog import ModelCatalog
 from .pool import PoolManager, load_accounts
+from .process_env import normalize_no_proxy
 from .ratelimit import RateLimiter
 from .registry import Registry
 from .service import ChatService
@@ -220,6 +221,9 @@ def _norm_netloc(netloc: str, scheme: str) -> str:
 
 
 def create_app(cfg: Config | None = None) -> FastAPI:
+    # Do this before any httpx client is built: bracketed IPv6 NO_PROXY
+    # entries crash httpx's environment parser.
+    normalize_no_proxy()
     cfg = cfg or load_config()
     setup_logging(cfg.logging.level)
 

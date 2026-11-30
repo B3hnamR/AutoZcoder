@@ -35,6 +35,16 @@ def dashboard():
             "/admin/dash/auth/login/status": {"state": "waiting"},
             "/admin/dash/auth/login/cancel": {"ok": True},
             "/admin/dash/logs": {"records": []},
+            "/admin/dash/server": {"host": "127.0.0.1", "port": 8788,
+                                   "endpoints": {"openai": "/v1/chat/completions",
+                                                 "anthropic": "/v1/messages",
+                                                 "models": "/v1/models"}},
+            "/admin/dash/generator/rate-limit": {},
+            "/admin/dash/zcode-status": {},
+            "/admin/dash/analytics/overview": {"summary": {}},
+            "/admin/dash/doctor": {"overall": "ok", "failed": [],
+                                   "checks": {"python": {"status": "ok", "detail": "fixture"}}},
+            "/admin/dash/reports": {"reports": []},
         }
 
         def handle(route):
@@ -92,6 +102,36 @@ def dashboard():
 
 def mount(page, name):
     page.evaluate("name => mountView(name)", name)
+
+
+def test_every_dashboard_view_module_parses(dashboard):
+    """A syntax error in any view module blanks that page, so import them all."""
+    page, *_ = dashboard
+    names = sorted(path.stem for path in (ASSETS / "js/views").glob("*.js"))
+    assert names
+    assert page.evaluate(
+        "names => Promise.all(names.map((name) => import('/assets/js/views/' + name + '.js')"
+        ".then(() => name)))", names) == names
+
+
+def test_config_doctor_mounts_checks(dashboard):
+    page, *_ = dashboard
+    mount(page, "doctor")
+    page.wait_for_selector(".doctor-grid .card")
+    assert "Everything ready" in page.inner_text(".doctor-summary")
+
+
+def test_overview_poll_does_not_rerun_doctor_checks(dashboard):
+    """Doctor checks spawn processes; the 10s poll must reuse the last result."""
+    page, _, _, calls = dashboard
+    mount(page, "overview")
+    doctor = lambda: [call for call in calls if call[1] == "/admin/dash/doctor"]  # noqa: E731
+    assert len(doctor()) == 1
+    page.evaluate("() => window.view.refresh()")
+    assert len(doctor()) == 1
+    page.get_by_role("button", name="Run health check", exact=True).click()
+    page.wait_for_timeout(500)
+    assert len(doctor()) == 2
 
 
 def test_dashboard_sidebar_opens_separate_generator_and_route_pages(dashboard):

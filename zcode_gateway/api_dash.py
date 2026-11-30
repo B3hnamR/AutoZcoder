@@ -11,10 +11,13 @@ import asyncio
 import json
 import logging
 import os
+import secrets
+import shutil
 import sys
 import threading
 import tempfile
 import time
+import webbrowser
 import math
 from functools import wraps
 from pathlib import Path
@@ -33,6 +36,24 @@ from .peer import peer_is_local
 log = logging.getLogger("zcode_gateway.dash")
 
 router = APIRouter(tags=["dashboard"])
+
+# Short-lived, single-purpose links so an HTML report can open in the real
+# default browser. A browser tab cannot send the admin Authorization header,
+# and a blob: URL is handed to the OS by WebView2 (Windows asks "get an app").
+_REPORT_LINKS: dict[str, tuple[str, float]] = {}
+_REPORT_LINKS_LOCK = threading.Lock()
+_REPORT_LINK_TTL = 600
+
+
+def _new_report_link(name: str) -> str:
+    token = secrets.token_urlsafe(24)
+    now = time.time()
+    with _REPORT_LINKS_LOCK:
+        for key, (_, expiry) in list(_REPORT_LINKS.items()):
+            if expiry <= now:
+                _REPORT_LINKS.pop(key, None)
+        _REPORT_LINKS[token] = (name, now + _REPORT_LINK_TTL)
+    return token
 
 def _dash_dir() -> Path:
     """Bundle-aware: PyInstaller unpacks data to sys._MEIPASS."""
@@ -1484,6 +1505,31 @@ def _generator_for_state(state):
                             proxy_types=GeneratorManager.normalize_proxy_types(
                                 gc.proxy_types, legacy_socks_only=gc.socks_only))
         state.generator = mgr
+
+        # Auto Generate used to leave qualified accounts on disk but invisible
+        # in the dashboard until the user pressed "Reload pool". Re-read the
+        # credential source once a run reaches a terminal state so the pool,
+        # the dashboard and the run counters always agree.
+        def _auto_finish_reload(status_snapshot, state=state):
+            try:
+                from .rate_limit import scan as scan_rate_limit
+                scan_rate_limit(data_dir)
+            except Exception:
+                log.exception("auto generate: rate-limit scan failed")
+            if int(status_snapshot.get("qualified") or 0) <= 0:
+                return
+            try:
+                from .api_admin import reload_pool_from_disk
+                future = asyncio.run_coroutine_threadsafe(
+                    reload_pool_from_disk(state), main_loop)
+                result = future.result(timeout=30)
+                log.info("auto generate: post-run pool reload loaded %s account(s)",
+                         result.get("loaded"))
+            except Exception:
+                log.exception("auto generate: post-run pool reload failed")
+
+        mgr.auto_generate.set_finish_callback(_auto_finish_reload)
+
         # Reconcile receipts after an interrupted registration-before-progress
         # write. Never count arbitrary snapshots without a qualification mark.
         try:
@@ -1651,6 +1697,252 @@ async def generator_mail_test(request: Request, key: str = Depends(admin_key)) -
         return {"ok": False, "error": f"inbox verification failed ({type(exc).__name__}); retry after deployment"}
 
 
+def _runtime_data_dir(request: Request) -> Path:
+    """Where the generator keeps logs, reports and its config."""
+    state = get_state(request)
+    mgr = getattr(state, "generator", None)
+    if mgr is not None:
+        value = str(getattr(mgr, "data_dir", "") or "")
+        if value:
+            return Path(value)
+    from .paths import base_dir
+    return base_dir() / "generator-data"
+
+
+@router.get("/admin/dash/generator/rate-limit")
+async def generator_rate_limit(request: Request, key: str = Depends(admin_key)) -> dict:
+    """Safe Mode: whether a recent IP rate-limit blocks new attempts."""
+    from .rate_limit import compliance_notice, scan, status
+    data_dir = _runtime_data_dir(request)
+    scan(data_dir)
+    return {**status(data_dir), "notice": compliance_notice()}
+
+
+@router.get("/admin/dash/safe-mode")
+async def safe_mode_get(request: Request, key: str = Depends(admin_key)) -> dict:
+    from .rate_limit import compliance_notice, scan, status
+    data_dir = _runtime_data_dir(request)
+    scan(data_dir)
+    return {**status(data_dir), "notice": compliance_notice()}
+
+
+@router.post("/admin/dash/safe-mode")
+async def safe_mode_set(request: Request, body: dict = Body(default={}),
+                        key: str = Depends(admin_key)) -> dict:
+    """Turn the local guard off/on. It never changes the provider's own limit."""
+    from .rate_limit import compliance_notice, scan, set_enabled, status
+    data_dir = _runtime_data_dir(request)
+    set_enabled(data_dir, bool((body or {}).get("enabled", True)))
+    scan(data_dir)
+    return {**status(data_dir), "notice": compliance_notice()}
+
+
+def _doctor_mail_cfg(mgr) -> dict:
+    """Live mail settings for internal health probes.
+
+    The dashboard-facing mail_config() deliberately removes cf_api_token and
+    inbox_secret; Config Doctor must still be able to verify them. The result
+    never leaves the server: every doctor check is passed through redact().
+    """
+    return dict(getattr(mgr, "mail_cfg", {})) if mgr else {}
+
+
+@router.get("/admin/dash/doctor")
+async def doctor_get(request: Request, key: str = Depends(admin_key)) -> dict:
+    """One-call, secret-safe health check of the whole installation."""
+    from .config_doctor import run_doctor
+    state = get_state(request)
+    pool = await state.pool.snapshot()
+    mgr = getattr(state, "generator", None)
+    # Doctor needs the live secret values to probe Cloudflare and the inbox;
+    # mail_config() strips them for dashboard display. Nothing from this dict
+    # is returned to the client: every check result goes through redact().
+    mail = _doctor_mail_cfg(mgr)
+    custom = {}
+    if mgr:
+        options = mgr.options()
+        custom = {"url": str(options.get("custom_ai_url") or ""),
+                  "key_set": bool(options.get("custom_ai_key_set"))}
+    return await asyncio.to_thread(run_doctor, state, pool, mail, custom)
+
+
+@router.post("/admin/dash/doctor/repair")
+async def doctor_repair(request: Request, body: dict = Body(default={}),
+                        key: str = Depends(admin_key)) -> dict:
+    """Apply only the repairs that are safe and reversible."""
+    check = str((body or {}).get("check") or "all")
+    actions = []
+    if check in ("all", "generator"):
+        try:
+            actions.append({"check": "generator",
+                            "result": await generator_locate_set(request, {}, key)})
+        except HTTPException as exc:
+            actions.append({"check": "generator", "error": str(exc.detail),
+                            "status": exc.status_code})
+    if check in ("all", "mail_rotation"):
+        try:
+            actions.append({"check": "mail_rotation",
+                            "result": await generator_mail_set(
+                                request, {"rotate": True}, key)})
+        except HTTPException as exc:
+            actions.append({"check": "mail_rotation", "error": str(exc.detail),
+                            "status": exc.status_code})
+    if check in ("all", "pool"):
+        from .api_admin import reload_pool_from_disk
+        actions.append({"check": "pool",
+                        "result": await reload_pool_from_disk(get_state(request))})
+    for item in actions:
+        if "result" not in item and "error" not in item:
+            item["error"] = "check is not automatically repairable; follow its hint"
+    return {"check": check, "actions": actions}
+
+
+@router.get("/admin/dash/accounts-folder")
+async def accounts_folder_get(request: Request, key: str = Depends(admin_key)) -> dict:
+    """Where snapshots live for this install (portable vs Program Files)."""
+    from .paths import find_accounts_dir
+    folder = find_accounts_dir()
+    try:
+        count = sum(1 for p in folder.glob("*.txt") if p.is_file())
+    except OSError:
+        count = 0
+    return {"path": str(folder), "exists": folder.is_dir(), "count": count}
+
+
+@router.post("/admin/dash/accounts-folder/open")
+async def accounts_folder_open(request: Request, key: str = Depends(admin_key)) -> dict:
+    """Open the accounts folder in the desktop file manager (local only)."""
+    if not peer_is_local(request):
+        raise HTTPException(status_code=403, detail="only a local dashboard may open folders")
+    from .paths import find_accounts_dir
+    folder = find_accounts_dir()
+    if not folder.is_dir():
+        raise HTTPException(status_code=404, detail="accounts folder does not exist yet")
+    if os.name != "nt":
+        raise HTTPException(status_code=400, detail="folder opening is only wired for Windows")
+    try:
+        os.startfile(str(folder))  # type: ignore[attr-defined]
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"could not open folder: {exc.__class__.__name__}") from None
+    return {"ok": True, "path": str(folder)}
+
+
+@router.post("/admin/dash/accounts/import-folder")
+async def accounts_import_folder(request: Request, body: dict = Body(default={}),
+                                 key: str = Depends(admin_key)) -> dict:
+    """Copy snapshot .txt files from an existing folder into this install.
+
+    Read-only on the source folder: files are copied, never moved or changed.
+    """
+    from .paths import find_accounts_dir
+    from .accounts_dir import parse_snapshot
+    raw = str((body or {}).get("path") or "").strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail="paste the folder that holds the .txt snapshots")
+    source = Path(raw).expanduser()
+    if not source.is_dir():
+        raise HTTPException(status_code=404, detail="that folder does not exist")
+    dest = find_accounts_dir()
+    dest.mkdir(parents=True, exist_ok=True)
+    copied = skipped = invalid = 0
+    for path in sorted(source.glob("*.txt")):
+        try:
+            fields = parse_snapshot(path)
+        except Exception:
+            invalid += 1
+            continue
+        if not fields.get("access_token"):
+            invalid += 1
+            continue
+        target = dest / path.name
+        try:
+            if target.exists() and target.stat().st_mtime >= path.stat().st_mtime:
+                skipped += 1
+                continue
+            shutil.copy2(path, target)
+            copied += 1
+        except OSError:
+            invalid += 1
+    from .api_admin import reload_pool_from_disk
+    loaded = await reload_pool_from_disk(get_state(request))
+    return {"copied": copied, "skipped": skipped, "invalid": invalid,
+            "folder": str(dest), "pool": loaded}
+
+
+@router.get("/admin/dash/reports")
+async def reports_list(request: Request, key: str = Depends(admin_key)) -> dict:
+    from .run_report import list_reports
+    return {"reports": await asyncio.to_thread(list_reports, _runtime_data_dir(request))}
+
+
+@router.post("/admin/dash/reports/generate")
+async def reports_generate(request: Request, body: dict = Body(default={}),
+                           key: str = Depends(admin_key)) -> dict:
+    from .run_report import generate
+    path = await asyncio.to_thread(generate, _runtime_data_dir(request),
+                                   str((body or {}).get("run_id") or ""))
+    return {"name": path.name, "url": "/admin/dash/reports/file/" + path.name}
+
+
+def _report_file(request: Request, name: str) -> Path:
+    import re
+    if not re.fullmatch(r"run_[A-Za-z0-9_-]+\.html", name):
+        raise HTTPException(status_code=400, detail="invalid report name")
+    path = _runtime_data_dir(request) / "reports" / name
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="report not found")
+    return path
+
+
+@router.get("/admin/dash/reports/file/{name}")
+async def reports_file(request: Request, name: str,
+                       key: str = Depends(admin_key)) -> HTMLResponse:
+    path = _report_file(request, name)
+    return HTMLResponse(path.read_text(encoding="utf-8"))
+
+
+@router.get("/admin/dash/reports/link/{name}")
+async def reports_link(request: Request, name: str,
+                       key: str = Depends(admin_key)) -> dict:
+    """Create a short-lived browser URL (the tab cannot send our auth header)."""
+    _report_file(request, name)
+    return {"name": name, "url": "/reports/view/" + _new_report_link(name)}
+
+
+@router.post("/admin/dash/reports/open/{name}")
+async def reports_open_external(request: Request, name: str,
+                                key: str = Depends(admin_key)) -> dict:
+    """Open the report in the OS default browser (Chrome, Edge, Firefox...)."""
+    _report_file(request, name)
+    token = _new_report_link(name)
+    base = str(request.base_url).rstrip("/")
+    url = base + "/reports/view/" + token
+    opened = False
+    try:
+        opened = bool(webbrowser.open(url))
+    except Exception:
+        opened = False
+    return {"ok": opened, "url": url, "name": name}
+
+
+@router.get("/reports/view/{token}", include_in_schema=False)
+async def reports_view(request: Request, token: str) -> HTMLResponse:
+    """Public, token-scoped report view; expires after a few minutes."""
+    now = time.time()
+    with _REPORT_LINKS_LOCK:
+        entry = _REPORT_LINKS.get(token)
+        if entry and entry[1] <= now:
+            _REPORT_LINKS.pop(token, None)
+            entry = None
+    if not entry:
+        raise HTTPException(status_code=404, detail="report link expired; generate a new one")
+    path = _runtime_data_dir(request) / "reports" / entry[0]
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="report not found")
+    return HTMLResponse(path.read_text(encoding="utf-8"),
+                        headers={"Cache-Control": "no-store"})
+
+
 @router.get("/admin/dash/generator/status")
 async def generator_status(request: Request, key: str = Depends(admin_key)) -> dict:
     try:
@@ -1753,6 +2045,20 @@ async def generator_vpn_settings(request: Request, kind: str, body: dict = Body(
     return await _vpn_action(_vpn_pool(request, kind).set_settings, body)
 
 
+def _guard_rate_limit(data_dir: Path) -> None:
+    """Turn Safe Mode into a clear 409 instead of an unhandled 500.
+
+    The old call let RuntimeError escape before the endpoint's try block, so
+    the dashboard showed "Internal Server Error" and then marked the gateway
+    unreachable even though only the signup route was rate-limited.
+    """
+    from .rate_limit import guard
+    try:
+        guard(data_dir)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
 @router.post("/admin/dash/generator/start")
 async def generator_start(request: Request, body: dict = Body(default={}),
                           key: str = Depends(admin_key)) -> dict:
@@ -1762,6 +2068,7 @@ async def generator_start(request: Request, body: dict = Body(default={}),
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail="count must be an integer") from None
     count = max(1, min(count, 10))
+    _guard_rate_limit(_runtime_data_dir(request))
     mgr = _generator(request)
 
     def _emit(line: str) -> None:
@@ -1809,6 +2116,8 @@ async def auto_generate_save(request: Request, body: dict = Body(...), key: str 
 async def auto_generate_action(request: Request, action: str, key: str = Depends(admin_key)) -> dict:
     if action not in ("start", "pause", "resume", "stop"):
         raise HTTPException(404, "Unknown Auto Generate action")
+    if action in ("start", "resume"):
+        _guard_rate_limit(_runtime_data_dir(request))
     manager = _generator(request)
     controller = manager.auto_generate
     try:
