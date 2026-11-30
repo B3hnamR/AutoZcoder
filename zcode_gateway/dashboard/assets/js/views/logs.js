@@ -81,6 +81,17 @@ export async function mount({ root, signal }) {
       const ok = await copyText(text);
       toast(ok ? "Logs copied" : "Could not copy", ok ? "ok" : "err", 1600);
     } }),
+    button({ label: "Download", icon: "download", onClick: () => {
+      if (!records.length) { toast("Nothing to download", "warn", 1600); return; }
+      const text = records.map((r) => [r.time, r.level, r.logger + ":", r.message].join(" ")).join("\n");
+      const name = "zcode-gateway-" + new Date().toISOString().replace(/[:.]/g, "-") + ".log";
+      const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+      const link = el("a", { href: url, download: name });
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } }),
     clearBtn,
   ]));
 

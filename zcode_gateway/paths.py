@@ -24,12 +24,24 @@ def app_dir() -> Path:
 def base_dir() -> Path:
     """Where config/accounts/logs live.
 
-    Portable by default: the exe's folder. If that folder is not writable
-    (Program Files, some corporate lockdowns), fall back to
+    The Windows installer drops an ``installed.flag`` file next to the exe:
+    that copy keeps user data in %LOCALAPPDATA%/ZcodeGateway, never inside
+    Program Files, so uninstalling or updating the app cannot touch accounts.
+    Otherwise portable by default: the exe's folder. If that folder is not
+    writable (Program Files, some corporate lockdowns), fall back to
     %LOCALAPPDATA%/ZcodeGateway so a read-only install still works.
     A source checkout uses ignored .local/runtime instead of the source root.
     """
+    override = os.environ.get("ZGW_DATA_DIR", "").strip()
+    if override:
+        base = Path(override).expanduser()
+        base.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return base
     base = app_dir()
+    if (base / "installed.flag").is_file():
+        fallback = _per_user_dir()
+        fallback.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return fallback
     if not getattr(sys, "frozen", False) and (base / ".git").is_dir():
         base = base / ".local" / "runtime"
         base.mkdir(mode=0o700, parents=True, exist_ok=True)

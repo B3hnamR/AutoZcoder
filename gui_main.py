@@ -256,6 +256,8 @@ def _offer_webview2_or_browser(url: str) -> bool:
 
 def main() -> None:
     global _server, _server_error
+    from zcode_gateway.process_env import normalize_no_proxy
+    normalize_no_proxy()
     _server = None
     _server_error = None
     _server_failed.clear()

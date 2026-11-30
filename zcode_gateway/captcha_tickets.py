@@ -46,6 +46,16 @@ class CaptchaTicket:
     minted_at: float
 
 
+def _hidden() -> dict:
+    """The gateway runs windowed: keep sidecar consoles invisible."""
+    if os.name != "nt":
+        return {}
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = subprocess.SW_HIDE
+    return {"creationflags": subprocess.CREATE_NO_WINDOW, "startupinfo": si}
+
+
 def _find_sidecar() -> str:
     """The bundled captcha-mint binary, or '' when this install has none."""
     name = "captcha-mint.exe" if os.name == "nt" else "captcha-mint"
@@ -86,7 +96,7 @@ def sidecar_mint(timeout: float = 45.0) -> CaptchaTicket | None:
     try:
         out = subprocess.run([cmd], env=env, capture_output=True, text=True,
                              encoding="utf-8", errors="replace", timeout=timeout,
-                             shell=False)
+                             shell=False, **_hidden())
     except (OSError, subprocess.SubprocessError) as e:
         log.debug("captcha sidecar failed to run: %s", e)
         return None
