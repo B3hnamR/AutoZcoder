@@ -276,3 +276,22 @@
 - روی SVG ها با Playwright رندر و بازبینی چشمی شد؛ لیبل `round-robin / quota-aware` که با باکس acct-2 همپوشانی داشت جابجا شد.
 - site-pages هم hero.svg و architecture.svg را گرفت؛ Pages همه 200. Release notes هم بخش Architecture اضافه شد.
 - شاخه‌ها: `main` = کد+README، `site-pages` = سایت. هر دو روی `Esmail-sarhadi/zcode-gateway`.
+
+### 2026-11-30 12:40 — بازطراحی کامل سایت
+- سایت از یک لندینگ ساده به یک صفحه کاملاً تعاملی تبدیل شد (کامیت `7fcc2f7` روی site-pages):
+  - نوار پیشرفت اسکرول بالای صفحه + دکمه بازگشت به بالا
+  - ستاره‌های چشمک‌زن در هیرو + انیمیشن hue روی گرادیان تیتر و دکمه primary
+  - نوار marquee با قابلیت‌ها (لوپ بی‌درز)
+  - reveal on scroll با IntersectionObserver برای همه سکشن‌ها
+  - شمارنده‌های انیمیشنی واقعی (۳۶ اکانت، ۳۹۶ درخواست، ۲۶.۷M توکن، ۱۱ چک، ۱۰ تم، ۶۳ تست) — همه اعداد واقعی
+  - **سوییچر تم زنده**: کلیک روی چیپ Dark/Light/Ocean/Sunset/Cyber کل صفحه را با CSS vars دوباره رنگ می‌کند
+  - **تب‌های Quick start**: Python / curl / WorkBuddy / Anthropic با دکمه Copy
+  - بخش FAQ آکاردئونی (۵ سؤال واقعی) + CTA گرادیانی دانلود
+  - hero-meta و عکس هیرو با perspective tilt؛ reduced-motion پشتیبانی می‌شود
+- با Playwright چهار اسکرین‌شات تعاملی گرفته شد و بازبینی چشمی: هیرو، شمارنده‌ها، سوییچ تم به Cyber (کار کرد)، CTA. همه سالم.
+
+### 2026-11-30 ~01:45 — ویدیوی لانچ با /brag-slim
+- اسکیل `brag-slim` از latent-spaces/brag با `npx skills add` نصب شد (`.claude/skills/brag-slim`).
+- طبق قوانین اسکیل: brag-plan.md (لحن polished، ۵ صحنه ۲۱ ثانیه، کات روی بیت 96BPM)، video.html (رندر pure-function-of-time با فریم‌های پروژه)، ۶۳۰ فریم PNG با Playwright، موسیقی سینتی‌سایز‌شده D-minor 96BPM با SFX روی کات‌ها (audio.wav)، مونتاژ ffmpeg → brag.mp4 (630 فریم، 1080p30، AAC) + brag.jpg پوستر (فریم 177 = صحنه ۲).
+- باگ‌ها: مسیر تصاویر work/ دوبل شد (work/work)، و ID-selector های صحنه‌ها rule `.scene{display:none}` را می‌شکستند → همه به `.scene.on#sx` اسکوپ شدند.
+- خروجی: `brag-output/` = brag-plan.md، brag.mp4 (2.6MB، ۲۱ ثانیه)، brag.jpg، share-copy.txt، work/ (فریم‌ها و استیل‌ها).
