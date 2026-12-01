@@ -2125,6 +2125,42 @@ class GeneratorManager:
                     and mail.get("inbox_ok")
                     and all(d in done for d in in_use))
 
+    @property
+    def _blocked_domains_path(self) -> Path:
+        return self.data_dir / "blocked_domains.txt"
+
+    def blocked_domains(self) -> list[str]:
+        """Domains z.ai refused with EMAIL_DOMAIN_BLOCKED (newest last).
+
+        Written by the workers, read here so generation stops using a domain
+        that can never succeed. Purely local; nothing is probed.
+        """
+        try:
+            lines = self._blocked_domains_path.read_text(
+                encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            return []
+        seen: list[str] = []
+        for line in lines:
+            domain = line.split("\t", 1)[0].strip().lower()
+            if domain and domain not in seen:
+                seen.append(domain)
+        return seen
+
+    def clear_blocked_domains(self) -> list[str]:
+        """Forget every remembered block (after fixing or rotating a domain)."""
+        try:
+            self._blocked_domains_path.unlink()
+        except OSError:
+            pass
+        return []
+
+    def _mail_domains_usable(self, mail: dict) -> list[str]:
+        """`_mail_domains_in_use` minus the domains z.ai has refused."""
+        blocked = set(self.blocked_domains())
+        return [domain for domain in self._mail_domains_in_use(mail)
+                if domain not in blocked]
+
     # Hostname labels plus a letter TLD or an IDN (punycode) TLD such as xn--p1ai.
     _MAIL_DOMAIN_RE = re.compile(
         r'(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})')
@@ -4038,6 +4074,14 @@ class GeneratorManager:
         mail = dict(self.mail_cfg)
         if not self._mail_ready(mail):
             raise ValueError(self._MAIL_SETUP_REQUIRED)
+        in_use = self._mail_domains_in_use(mail)
+        usable = self._mail_domains_usable(mail)
+        if in_use and not usable:
+            raise ValueError(self._blocked_domains_message())
+        if usable and len(usable) < len(in_use):
+            skipped = sorted(set(in_use) - set(usable))
+            log.warning("auto preflight: skipping blocked email domain(s): %s",
+                        ", ".join(skipped))
         check = self.env_setup.check()
         if not check.get("all_ok"):
             raise ValueError("Environment is not ready; open Environment setup")
@@ -4204,12 +4248,20 @@ class GeneratorManager:
         (streams one-time install progress to the caller via `emit`)."""
         if not self._mail_ready(self.mail_cfg):
             return {"error": self._MAIL_SETUP_REQUIRED}
+        if self._mail_domains_in_use(self.mail_cfg) and not self._mail_domains_usable(self.mail_cfg):
+            return {"error": self._blocked_domains_message()}
         display_error = self._ensure_display(interactive=self.captcha == "manual")
         if display_error:
             return {"error": display_error}
         if not self._ensure_playwright(emit):
             return {"error": "playwright setup failed — check the log"}
         return self.start_workers(count)
+
+    def _blocked_domains_message(self) -> str:
+        blocked = ", ".join(sorted(set(self._mail_domains_in_use(self.mail_cfg))))
+        return ("z.ai refuses the email domain: " + blocked
+                + " (EMAIL_DOMAIN_BLOCKED). Add or route another domain, "
+                  "or clear the block list once it is lifted.")
 
     def _worker_env(self, name: str) -> dict[str, str]:
         virtual_display = sys.platform.startswith("linux") and self.captcha != "manual" and (
@@ -4253,7 +4305,7 @@ class GeneratorManager:
         env["ZAI_CLAIM500"] = "1" if self.claim500 else "0"
         # email: the user's own domains + worker inbox (public-ready setup)
         m = self.mail_cfg
-        in_use = self._mail_domains_in_use(m)
+        in_use = self._mail_domains_usable(m)
         if in_use:
             # ZAI_MAIL_DOMAIN stays the primary for older generator builds;
             # ZAI_MAIL_DOMAINS is the full routed set each signup picks from.

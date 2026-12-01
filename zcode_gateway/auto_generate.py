@@ -42,8 +42,9 @@ _CATEGORIES = {
     "interrupted", "proxy_unavailable", "captcha_failed", "other",
     "mail_error", "pool_empty", "rate_limited", "generated", "registration_error",
     "finish_signup_failed", "browser_failed", "mail_timeout",
+    "email_domain_blocked",
 }
-_PAUSE_CATEGORIES = {"pool_empty", "proxy_unavailable", "mail_error", "mail_timeout", "rate_limited", "registration_error", "finish_signup_failed"}
+_PAUSE_CATEGORIES = {"pool_empty", "proxy_unavailable", "mail_error", "mail_timeout", "rate_limited", "registration_error", "finish_signup_failed", "email_domain_blocked"}
 _REASONS = {
     "", "preflight", "user_paused", "user_stopped", "process_restart",
     "invalid_saved_config", "invalid_saved_progress", "persistence_error",
@@ -589,6 +590,7 @@ class AutoGenerateController:
             "mail_error": "Mail verification failed. Repair the inbox before resuming.",
             "launch_failed": "Worker could not be started. No browser/signup success should be inferred from an attempt reservation.",
             "proxy_unavailable": "The selected exit network has no connected exit. Reconnect it before Resume.",
+            "email_domain_blocked": "z.ai refuses this email domain (EMAIL_DOMAIN_BLOCKED). Route another domain or clear the block list, then Resume.",
         }
         if category in diagnostics:
             detail = result.get("detail")

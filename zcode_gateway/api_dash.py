@@ -1665,6 +1665,14 @@ async def generator_mail_test(request: Request, key: str = Depends(admin_key)) -
         return {"ok": False, "error": f"inbox verification failed ({type(exc).__name__}); retry after deployment"}
 
 
+@router.post("/admin/dash/generator/blocked-domains/clear")
+async def blocked_domains_clear(request: Request, key: str = Depends(admin_key)) -> dict:
+    """Forget the domains z.ai refused, after routing a replacement or on lift."""
+    manager = _generator(request)
+    manager.clear_blocked_domains()
+    return {"blocked_domains": manager.blocked_domains()}
+
+
 @router.get("/admin/dash/generator/status")
 async def generator_status(request: Request, key: str = Depends(admin_key)) -> dict:
     try:
@@ -1803,6 +1811,8 @@ def _auto_public(controller, manager=None) -> dict:
         body.update(ip_exits=manager.ip_exit_choices(), pin_set=bool(manager.pin_proxy),
                     # the number Manual signup shows, not a 0/1 "is there any"
                     pool_available=manager._pool_usable_count(),
+                    # domains z.ai refused; generation skips them until cleared
+                    blocked_domains=manager.blocked_domains(),
                     workers=manager.auto_worker_public(status.get("id", "")))
     return body
 

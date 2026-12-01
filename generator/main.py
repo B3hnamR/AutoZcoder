@@ -259,6 +259,35 @@ def env_on(name):
     return os.environ.get(name, '').strip() == '1'
 
 
+def _blocked_domains_path():
+    """Where a refused email domain is remembered, shared with the gateway."""
+    base = os.environ.get('ZAI_OUTPUT_DIR') or ''
+    return Path(base) / 'blocked_domains.txt' if base else None
+
+
+def _remember_blocked_domain(domain):
+    """Record a domain z.ai refused with EMAIL_DOMAIN_BLOCKED (idempotent).
+
+    Every retry on the same domain fails the same way, so the gateway reads
+    this file to skip the domain and refuse a run that has nothing left.
+    """
+    domain = (domain or '').strip().lower()
+    path = _blocked_domains_path()
+    if not domain or path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        known = {ln.split('\t')[0].strip().lower() for ln in
+                 path.read_text(encoding='utf-8', errors='ignore').splitlines()
+                 if ln.strip()} if path.exists() else set()
+        if domain in known:
+            return
+        with open(path, 'a', encoding='utf-8') as f:
+            f.write(f"{domain}\t{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n")
+    except OSError:
+        pass
+
+
 def _auto_result(category='failed', email=None):
     """Diagnostics only; the manager verifies billing and registration itself."""
     messages = {
@@ -267,6 +296,7 @@ def _auto_result(category='failed', email=None):
         'captcha_failed': 'Captcha verification did not complete.',
         'browser_failed': 'Browser setup or signup page interaction failed.',
         'finish_signup_failed': 'Signup finalization failed without an account token; see private recovery output.',
+        'email_domain_blocked': 'z.ai refuses this email domain (EMAIL_DOMAIN_BLOCKED). Change the domain.',
         'pool_empty': 'No verified proxy is available.',
         'rate_limited': 'Signup was rate limited.',
         'no_plan': 'Account created without a confirmed Start Plan.',
@@ -1230,11 +1260,13 @@ def signup(email, password, mail=None):
 
                 username = name
                 signup_status = None
+                signup_body = ''
                 app_fired = _signup_fired()
                 if app_fired:
                     # The app already submitted on captcha pass. Re-POSTing would double
                     # submit and trip the 45s per-email rate limit.
                     signup_status = captured['status'] or 200
+                    signup_body = captured['body'] or ''
                     logger.info(f"App already submitted signup (status={signup_status}) "
                                 f"— not re-POSTing")
                 elif captcha_param:
@@ -1242,9 +1274,40 @@ def signup(email, password, mail=None):
                                    _signup_payload(name, email, password, captcha_param),
                                    signup_headers)
                     signup_status = r['status']
+                    signup_body = str(r['body'] or '')
                     logger.info(f"signup: status={r['status']} body={str(r['body'])[:300]}")
                 else:
                     logger.warning("No captcha_verify_param — cannot POST signup")
+
+                # z.ai can refuse an entire email domain up front:
+                #   400 {"detail":{"code":"EMAIL_DOMAIN_BLOCKED","retriable":false}}
+                # No retry on the same domain can succeed, so record it and
+                # stop instead of burning a fresh email + captcha per attempt.
+                if signup_status and signup_status >= 400:
+                    code = ''
+                    try:
+                        detail = (json.loads(signup_body or '{}') or {}).get('detail') or {}
+                        code = str(detail.get('code') or '')
+                    except Exception:
+                        if 'EMAIL_DOMAIN_BLOCKED' in signup_body:
+                            code = 'EMAIL_DOMAIN_BLOCKED'
+                    if code == 'EMAIL_DOMAIN_BLOCKED':
+                        domain = email.rsplit('@', 1)[-1].lower() if '@' in email else ''
+                        _remember_blocked_domain(domain)
+                        logger.error(
+                            f"signup rejected: EMAIL_DOMAIN_BLOCKED — z.ai no longer "
+                            f"accepts @{domain}; recorded so generation skips it "
+                            f"(change or re-verify the domain)")
+                        notify_gateway('generator',
+                                       f"Email domain @{domain} is blocked by z.ai — "
+                                       f"generation will not use it until cleared",
+                                       level='warning')
+                        try:
+                            browser.close()
+                        except Exception:
+                            pass
+                        _rm_profile(account_profile)
+                        return 'EMAIL_DOMAIN_BLOCKED'
 
                 # --- Direct-API verify + finish --------------------------------------
                 verify_token = None
@@ -1707,6 +1770,7 @@ def _main(auto_result=None):
     unverified = 0
     ip_limited = 0
     finish_failed = 0
+    domain_blocked = 0
 
     # Retry count + routing mode resolved ONCE, before the loop — the panel
     # sends ZAI_PROXY_RETRIES and it must govern the retry loop below.
@@ -1752,7 +1816,8 @@ def _main(auto_result=None):
             result = signup(email, password, mail)
             # SIGNUP_UNVERIFIED is a HARD failure (account exists, cannot be
             # completed) — never retry it with a fresh email/proxy
-            if result in ('SIGNUP_UNVERIFIED', 'SIGNUP_FINISH_FAILED', 'MAIL_TIMEOUT') or pr >= max_proxy_retries:
+            if result in ('SIGNUP_UNVERIFIED', 'SIGNUP_FINISH_FAILED',
+                          'MAIL_TIMEOUT', 'EMAIL_DOMAIN_BLOCKED') or pr >= max_proxy_retries:
                 break
             # SIGNUP_IP_LIMITED: the account exists (saved to recovery) but the
             # ROUTE is poisoned for the lockout window. Retrying the same route
@@ -1808,6 +1873,14 @@ def _main(auto_result=None):
                 auto_result.update(_auto_result(
                     'captcha_failed' if result == 'CAPTCHA_FAILED' else 'browser_failed', email))
             continue
+
+        if result == 'EMAIL_DOMAIN_BLOCKED':
+            if auto:
+                auto_result.update(_auto_result('email_domain_blocked', email))
+            domain_blocked += 1
+            logger.error('Stopping this worker: the email domain is blocked by z.ai '
+                         '(change the domain, or clear blocked_domains.txt)')
+            break
 
         if result == 'SIGNUP_FINISH_FAILED':
             if auto:
@@ -2029,6 +2102,8 @@ def _main(auto_result=None):
         print(f"{unverified + ip_limited + finish_failed} recoverable in recovery_accounts.txt "
               f"({unverified} unverified, {ip_limited} finish_signup IP-limited, "
               f"{finish_failed} finish_signup failed)")
+    if domain_blocked:
+        print("email domain is blocked by z.ai (EMAIL_DOMAIN_BLOCKED) — change the domain")
     print(f"{verification_needed} need email verification")
     print(f"{ACC_FILE}")
     print(f"{_log_file}")
