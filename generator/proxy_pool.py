@@ -684,7 +684,10 @@ def probe_detailed(purl, timeout=10):
             if (final.scheme != expected.scheme or final.hostname != expected.hostname
                     or final.port not in (None, 443) or 300 <= r.status_code < 400):
                 return None, stage + '_redirect'
-            if (r.status_code != 200 if stage == 'page' else not 200 <= r.status_code < 300):
+            # The captcha host root answers 404 on every route; that still
+            # proves it is reachable through the proxy (403/429/5xx do not).
+            if (r.status_code != 200 if stage == 'page'
+                    else not (200 <= r.status_code < 300 or r.status_code == 404)):
                 return None, 'bad_status' if stage == 'page' else 'captcha_status'
             body = _probe_body(r, cap, deadline)
             if stage == 'page':

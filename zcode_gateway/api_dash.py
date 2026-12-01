@@ -1801,7 +1801,8 @@ def _auto_public(controller, manager=None) -> dict:
     }}
     if manager is not None:
         body.update(ip_exits=manager.ip_exit_choices(), pin_set=bool(manager.pin_proxy),
-                    pool_available=int(manager._pool_available()),
+                    # the number Manual signup shows, not a 0/1 "is there any"
+                    pool_available=manager._pool_usable_count(),
                     workers=manager.auto_worker_public(status.get("id", "")))
     return body
 

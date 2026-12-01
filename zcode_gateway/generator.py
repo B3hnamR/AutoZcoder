@@ -4069,7 +4069,9 @@ class GeneratorManager:
         legacy = config.get("ip_source", "direct")
         legacy = "pool" if legacy in ("proxy", "pool", "socks") else legacy
         sources = list(config.get("ip_sources") or [legacy])
-        if sources == ["pool"] and not self._pool_has_candidates():
+        if sources == ["pool"] and not self._pool_available():
+            # _pool_has_candidates() counts used/blacklisted lines too; this
+            # is the same check _pick_ip_exit() applies a few lines below.
             raise ValueError("No proxy candidates available; verify the pool or choose another IP source")
         snapshot.ip_sources = sources
         snapshot.ip_mode = config.get("ip_mode", "spread")
@@ -4296,8 +4298,16 @@ class GeneratorManager:
             return picked
         return ["pool" if self.ip_source in ("socks", "pool") else self.ip_source]
 
+    def _pool_usable_count(self) -> int:
+        """Usable proxies for the current proxy_types, counted by the schemes
+        the worker really receives. _types_counts() is keyed by keyword only,
+        so a raw comma list (``http,socks5``) looked empty there."""
+        counts = self._pool_type_counts()
+        schemes = self._proxy_type_schemes()
+        return sum(counts.get(scheme, 0) for scheme in (schemes or counts))
+
     def _pool_available(self) -> bool:
-        return bool(self._types_counts().get(self.normalize_proxy_types(self.proxy_types), 0))
+        return bool(self._pool_usable_count())
 
     @staticmethod
     def _exit_key(exit_: dict) -> str:

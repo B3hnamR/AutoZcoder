@@ -130,7 +130,7 @@ def test_auto_preflight_checks_real_prerequisites_without_altering_manual_option
     assert snapshot.ip_sources == ['direct'] and mgr.ip_sources == ['psiphon','surfshark']
     assert snapshot.browser_display == 'headless'
     assert mgr.captcha=='manual' and mgr.ip_source=='pin'
-    mgr._pool_has_candidates=lambda:False
+    mgr._pool_available=lambda:False
     with pytest.raises(ValueError,match='No proxy'):
         mgr._auto_preflight({**cfg,'ip_source':'proxy'})
 

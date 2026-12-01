@@ -455,10 +455,13 @@ class UpstreamClient:
                     break
 
             try:
+                send_client = self._client
                 if relay_url and relay_entry.get("type") == "vpn":
                     # The exit is a tunnel, not a forwarder: post straight to
-                    # the real upstream through it.
-                    client = await self._relay_client(relay_url)
+                    # the real upstream through it. httpx routes a request
+                    # through the client that sends it, so this client must
+                    # also be the one that sends.
+                    client = send_client = await self._relay_client(relay_url)
                     req = client.build_request(
                         "POST", self.cfg.chat_url, headers=headers, json=wire_body,
                     )
@@ -483,7 +486,7 @@ class UpstreamClient:
                     req = self._client.build_request(
                         "POST", self.cfg.chat_url, headers=headers, json=wire_body,
                     )
-                resp = await self._client.send(req, stream=stream)
+                resp = await send_client.send(req, stream=stream)
             except (httpx.HTTPError, OSError) as exc:
                 # relay (or direct) transport failure: mark + rotate. OSError
                 # covers a dead socks port from a dropped VPN exit.

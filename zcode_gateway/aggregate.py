@@ -6,8 +6,8 @@ def aggregate_openai_stream(text: str, model: str, fallback_id: str) -> dict:
     """Collapse a captured SSE stream into a single chat.completion object."""
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
+    refusal_parts: list[str] = []
     tool_calls: dict[int, dict] = {}
-    refusal: str | None = None
     finish_reason: str | None = None
     completion_id = fallback_id
     created = int(time.time())
@@ -17,14 +17,20 @@ def aggregate_openai_stream(text: str, model: str, fallback_id: str) -> dict:
     for event in iter_sse_events(text):
         if not isinstance(event, dict):
             continue
-        completion_id = event.get("id", completion_id)
-        created = event.get("created", created)
+        # A later frame may carry "id": null / "created": null (a trailing
+        # usage-only frame does); only a real value replaces the earlier one.
+        if event.get("id"):
+            completion_id = event["id"]
+        if event.get("created") is not None:
+            created = event["created"]
         if event.get("model"):
             model = event["model"]
         if event.get("usage"):
             usage = event["usage"]
         if event.get("error"):
-            upstream_error = str(event["error"])
+            err = event["error"]
+            upstream_error = (str(err.get("message") or err)
+                              if isinstance(err, dict) else str(err))
         for choice in (event.get("choices") or []):
             delta = choice.get("delta") or {}
             if delta.get("content"):
@@ -43,10 +49,17 @@ def aggregate_openai_stream(text: str, model: str, fallback_id: str) -> dict:
             # Providers signal a policy refusal with a `refusal` delta, not
             # `content`. Dropping it leaves the caller with an empty answer and
             # only a `content_filter` code, so they invent their own message.
+            # It streams in fragments like content does, so collect them;
+            # keeping only the last one truncates the refusal.
             if delta.get("refusal"):
-                refusal = delta["refusal"]
+                refusal_parts.append(delta["refusal"])
             for call in (delta.get("tool_calls") or []):
-                idx = call.get("index", 0)
+                # "index": null (some providers send it for a single call)
+                # must not become a dict key: sorting None against int raises.
+                try:
+                    idx = 0 if call.get("index") is None else int(call["index"])
+                except (TypeError, ValueError):
+                    idx = 0
                 slot = tool_calls.setdefault(idx, {
                     "id": "", "type": "function",
                     "function": {"name": "", "arguments": ""},
@@ -56,8 +69,11 @@ def aggregate_openai_stream(text: str, model: str, fallback_id: str) -> dict:
                 fn = call.get("function") or {}
                 if fn.get("name"):
                     slot["function"]["name"] = fn["name"]
-                if fn.get("arguments"):
-                    slot["function"]["arguments"] += fn["arguments"]
+                args = fn.get("arguments")
+                # A non-string fragment cannot be joined; ignore it rather
+                # than crash the whole non-streaming response.
+                if isinstance(args, str) and args:
+                    slot["function"]["arguments"] += args
             if choice.get("finish_reason"):
                 finish_reason = choice["finish_reason"]
 
@@ -77,12 +93,20 @@ def aggregate_openai_stream(text: str, model: str, fallback_id: str) -> dict:
         if not content_parts:
             # tool-call-only message: None is the OpenAI-correct value here
             message["content"] = None
+        if finish_reason is None:
+            # Clients that loop on finish_reason == "tool_calls" would
+            # otherwise stop without running the tools.
+            finish_reason = "tool_calls"
+    refusal = "".join(refusal_parts) or None
     if refusal:
         # OpenAI's message object has a `refusal` field for exactly this
         message["refusal"] = refusal
         if finish_reason is None:
             finish_reason = "content_filter"
-    if upstream_error and not content_parts and not tool_calls:
+    # Only an otherwise empty answer is replaced by the error text: a
+    # refusal or reasoning that streamed first is the real result.
+    if upstream_error and not content_parts and not tool_calls \
+            and not refusal_parts and not reasoning_parts:
         message["content"] = upstream_error
 
     return {
