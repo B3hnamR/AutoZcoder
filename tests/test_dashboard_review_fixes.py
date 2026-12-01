@@ -390,6 +390,7 @@ def test_mail_remove_failure_and_success_do_not_clear_new_token(dashboard):
     page, overrides, defaults, _ = dashboard
     defaults["/admin/dash/generator/mail"] = {"cf_token_set": True}
     mount(page, "generator/mail")
+    page.locator(".mail-credentials > summary").click()
     page.get_by_text("Advanced / manual recovery", exact=True).click()
     page.locator("#mail-cf-token").fill("new-unsaved-token")
     path = "/admin/dash/generator/mail/cf-credentials"
@@ -703,3 +704,98 @@ def test_relay_card_offers_connected_vpn_exits_as_relays(dashboard):
     state["vpn_exits"] = []
     page.evaluate("window.card.refresh()")
     assert page.get_by_text("No connected VPN exits", exact=False).is_visible()
+
+
+@pytest.mark.parametrize("typed,domains", [
+    ("example.ir", ["example.ir"]),
+    ("good.example, MAIL.CO.IR", ["good.example", "mail.co.ir"]),
+])
+def test_mail_setup_warns_while_typing_but_allows_saving_ir_domains(dashboard, typed, domains):
+    page, overrides, defaults, calls = dashboard
+    mount(page, "generator/mail")
+    before = list(calls)
+    field = page.get_by_role("textbox", name="Add signup domains", exact=True)
+    field.fill(typed)
+    warning = page.get_by_text("Z.ai doesn't allow registrations with .ir domains", exact=False)
+    warning.wait_for()
+    assert calls == before
+    assert field.input_value() == typed
+    assert field.get_attribute("aria-invalid") is None
+
+    def deploy(route):
+        defaults["/admin/dash/generator/mail"] = {"domains": domains}
+        route.fulfill(json={"ok": True, "ready": True})
+
+    overrides["/admin/dash/generator/mail/deploy"] = deploy
+    page.get_by_role("button", name="Set up email", exact=True).click()
+    page.get_by_text("Not accepted by Z.ai for signups", exact=True).wait_for()
+    assert ("POST", "/admin/dash/generator/mail", {"domains": domains}) in calls
+    assert not warning.is_visible()
+
+
+def test_mail_setup_accepts_ir_lookalikes(dashboard):
+    page, overrides, _, calls = dashboard
+    mount(page, "generator/mail")
+    page.locator("#mail-new-domain").fill("example.ir.co")
+    assert not page.locator("#mail-domain-warning").inner_text()
+    overrides["/admin/dash/generator/mail/deploy"] = lambda route: route.fulfill(
+        json={"ok": True, "ready": True, "steps": []})
+    with page.expect_response("**/admin/dash/generator/mail/deploy"):
+        page.get_by_role("button", name="Set up email", exact=True).click()
+    assert page.locator("#mail-new-domain").input_value() == ""
+    assert ("POST", "/admin/dash/generator/mail", {"domains": ["example.ir.co"]}) in calls
+    assert ("POST", "/admin/dash/generator/mail/deploy") in [(c[0], c[1]) for c in calls]
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+def test_ready_email_setup_puts_domains_first_and_collapses_saved_credentials(dashboard, width):
+    page, _, defaults, _ = dashboard
+    page.set_viewport_size({"width": width, "height": 844})
+    domain = "mail.example.com"
+    defaults["/admin/dash/generator/mail"] = {
+        "domains": [domain], "active": domain, "domains_in_use": [domain],
+        "routing_done": [domain], "routing_in_use_done": True, "ready": True,
+        "inbox_url": "https://worker.example/inbox", "inbox_secret_set": True,
+        "inbox_ok": True, "cf_auth": "global", "cf_global_key_set": True,
+        "cf_email": "operator@example.ir",
+    }
+    mount(page, "generator/mail")
+    assert page.get_by_role("region", name="Verification inbox").get_by_text("Email ready").is_visible()
+    saved = page.get_by_role("region", name="Saved signup domains")
+    assert saved.get_by_text(domain, exact=True).is_visible()
+    assert saved.get_by_text("Used for signups").is_visible()
+    assert not page.get_by_label("Cloudflare account email").is_visible()
+    page.get_by_role("textbox", name="Add signup domains", exact=True).fill("other.example.com")
+    assert page.get_by_role("button", name="Add and configure domains").is_visible()
+    page.locator(".mail-credentials > summary").click()
+    assert page.get_by_label("Cloudflare account email").input_value() == "operator@example.ir"
+    assert not page.locator("#mail-domain-warning").inner_text()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+def test_mail_rotation_can_be_turned_off_with_one_domain_left(dashboard, width):
+    page, overrides, _, calls = dashboard
+    page.set_viewport_size({"width": width, "height": 844})
+    path = "/admin/dash/generator/mail"
+    domain = "mail.example.com"
+    config = {"domains": [domain], "active": domain, "domains_in_use": [domain],
+              "routing_done": [domain], "rotate": True}
+
+    def mail(route):
+        if route.request.method == "POST":
+            config.update(route.request.post_data_json)
+        route.fulfill(json=config)
+
+    overrides[path] = mail
+    mount(page, "generator/mail")
+    saved = page.get_by_role("region", name="Saved signup domains")
+    rotate = saved.get_by_role("checkbox", name="Rotate signup domains")
+    assert rotate.is_checked()
+    assert saved.get_by_text("Only one domain is routed", exact=False).is_visible()
+    rotate.focus()
+    rotate.press("Space")
+    saved.get_by_text("Used for signups", exact=True).wait_for()
+    assert ("POST", path, {"rotate": False}) in calls
+    assert not rotate.is_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

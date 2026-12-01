@@ -113,6 +113,19 @@ def test_backend_accepts_idn_tlds_and_rejects_junk(mgr):
     assert mgr.mail_config()["domains"] == VALID
 
 
+def test_backend_accepts_ir_domains_because_the_warning_is_advisory(mgr):
+    cfg = mgr.set_mail_config(domains=["example.com", "MAIL.CO.IR", "example.ir.co"])
+    assert cfg["domains"] == ["example.com", "mail.co.ir", "example.ir.co"]
+
+
+def test_backend_drops_a_bare_idn_tld_as_junk(mgr):
+    # "xn--mgba3a4f16a" alone is not a registrable domain; it is dropped like
+    # any other malformed entry.
+    before = mgr.mail_config()["domains"]
+    mgr.set_mail_config(domains=[*before, "xn--mgba3a4f16a"])
+    assert mgr.mail_config()["domains"] == before
+
+
 def test_dashboard_domain_pattern_matches_backend():
     import re
     import shutil
