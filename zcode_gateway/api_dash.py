@@ -65,6 +65,7 @@ _EDITABLE = {
     "models.pacing.min_gap_ms": int,
     "models.pacing.max_gap_ms": int,
     "update.enabled": bool, "update.interval_hours": float,
+    "desktop.close_to_tray": bool, "desktop.minimize_to_tray": bool,
 }
 
 
@@ -238,6 +239,7 @@ async def dash_capabilities(request: Request, key: str = Depends(admin_key)) -> 
     windows = os.name == "nt"
     linux = sys.platform.startswith("linux")
     has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    tray = bool(getattr(request.app.state, "desktop_tray", False))
 
     xvfb = None
     if linux:
@@ -265,6 +267,9 @@ async def dash_capabilities(request: Request, key: str = Depends(admin_key)) -> 
             # Killing the process from the UI makes sense for the windowed exe;
             # under systemd it would just look like a crash and get restarted.
             "shutdown": windows and frozen,
+            # Keeping the app alive in the notification area needs the desktop
+            # shell; Linux/server runs have no tray to retreat to.
+            "tray": tray,
             # A visible browser needs a real display, or Xvfb to fake one.
             "visible_browser": windows or has_display,
             "manual_captcha": windows or has_display,
@@ -279,6 +284,7 @@ async def dash_capabilities(request: Request, key: str = Depends(admin_key)) -> 
             "shutdown": "" if (windows and frozen) else
                 ("Managed by systemd — use `systemctl stop zcodegateway`."
                  if linux else "Stop the gateway from the terminal that started it."),
+            "tray": "" if tray else "The tray is only available in the desktop app window.",
             "visible_browser": "" if (windows or has_display) else
                 ("This host has no display. Headless solving is used instead"
                  + (" (Xvfb is available for headed runs)." if xvfb else "; install Xvfb for headed runs.")),
@@ -313,6 +319,7 @@ async def dash_settings(request: Request, key: str = Depends(admin_key)) -> dict
             "logging": cfg.logging.model_dump(),
             "models": cfg.models.model_dump(),
             "update": cfg.update.model_dump(),
+            "desktop": cfg.desktop.model_dump(),
         },
         "admin_key": cfg.server.admin_key,
         "client_keys": [k.model_dump() for k in cfg.server.client_keys],
@@ -446,8 +453,13 @@ async def dash_settings_put(request: Request, body: dict = Body(...),
         state.cfg.models.default_effort = validated.models.default_effort
     if "pool.allow_token_refresh" in values:
         state.cfg.pool.allow_token_refresh = validated.pool.allow_token_refresh
+    # The Windows shell holds this instance, so update it in place.
+    for name in ("close_to_tray", "minimize_to_tray"):
+        if f"desktop.{name}" in values:
+            setattr(state.cfg.desktop, name, getattr(validated.desktop, name))
     return {"changed": changed, "restart_required": any(
-        k not in ("pool.strategy", "models.default_effort", "pool.allow_token_refresh") for k in changed)}
+        k not in ("pool.strategy", "models.default_effort", "pool.allow_token_refresh")
+        and not k.startswith("desktop.") for k in changed)}
 
 
 @router.post("/admin/dash/import")

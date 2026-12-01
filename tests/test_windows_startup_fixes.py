@@ -26,7 +26,7 @@ def reset_supervisor(monkeypatch):
 
 @pytest.mark.parametrize("error", [SystemExit(1), ValueError("bad configuration")])
 def test_worker_publishes_terminal_failure(monkeypatch, error):
-    def fail():
+    def fail(_desktop):
         raise error
 
     monkeypatch.setattr(gui, "_run_server", fail)
@@ -40,7 +40,7 @@ def test_worker_publishes_terminal_failure(monkeypatch, error):
 
 
 def test_clean_worker_exit_also_wakes_browser_supervisor(monkeypatch):
-    monkeypatch.setattr(gui, "_run_server", lambda: None)
+    monkeypatch.setattr(gui, "_run_server", lambda _desktop: None)
     gui._server_worker()
     assert gui._server_failed.is_set()
     assert isinstance(gui._server_error, RuntimeError)
@@ -101,6 +101,7 @@ def test_gui_failed_readiness_exits_without_browser_fallback(monkeypatch, tmp_pa
     monkeypatch.setattr(config, "load_config", lambda _: SimpleNamespace(
         server=SimpleNamespace(child_connection=lambda: ("http://127.0.0.1:9876", ""))))
     monkeypatch.setattr(gui, "_already_running", lambda: False)
+    monkeypatch.setattr(gui, "_webview2_available", lambda: False)
     monkeypatch.setattr(gui.threading, "Thread", lambda **_: SimpleNamespace(start=lambda: None))
     monkeypatch.setattr(gui, "_wait_for", lambda *_, **__: False)
     notify = Mock()

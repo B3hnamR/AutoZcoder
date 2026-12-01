@@ -347,6 +347,13 @@ class StoreConfig(BaseModel):
     sqlite_path: str = "./gateway.db"
 
 
+class DesktopConfig(BaseModel):
+    """Windowed (pywebview) shell only; ignored by the headless server."""
+    # Off by default so closing the window keeps quitting, as before.
+    close_to_tray: bool = False
+    minimize_to_tray: bool = False
+
+
 class UpdateConfig(BaseModel):
     # on by default: users get the update badge automatically. Set false only
     # to run fully offline.
@@ -434,6 +441,7 @@ class Config(BaseModel):
     claims: ClaimsConfig = Field(default_factory=ClaimsConfig)
     store: StoreConfig = Field(default_factory=StoreConfig)
     update: UpdateConfig = Field(default_factory=UpdateConfig)
+    desktop: DesktopConfig = Field(default_factory=DesktopConfig)
 
     # resolved absolute paths (filled by load())
     _root: Path | None = None

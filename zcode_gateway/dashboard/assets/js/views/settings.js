@@ -75,6 +75,12 @@ const SECTIONS = [
     ["update.enabled", "bool", "Check for updates", "Look for new releases on GitHub and show a badge."],
     ["update.interval_hours", "float", "Check every", "Hours between checks.", { unit: "h", min: 0 }],
   ]},
+  { id: "desktop", title: "Desktop app", desc: "How the window behaves on this computer. Applies to the desktop app only.", rows: [
+    ["desktop.close_to_tray", "bool", "Close to tray",
+      "Closing the window keeps the gateway running in the notification area. Use Quit in the tray menu to stop it."],
+    ["desktop.minimize_to_tray", "bool", "Minimize to tray",
+      "Minimizing hides the window to the notification area instead of the taskbar. Click the tray icon to bring it back."],
+  ]},
 ];
 
 /** Settings whose help text depends on the host. */
@@ -92,16 +98,27 @@ function sectionsForHost() {
         ]),
       };
     }
-    if (section.id !== "updates") return section;
+    if (section.id !== "updates" && section.id !== "desktop") return section;
     // Applying an update in place is Windows-exe only; say so rather than
     // letting someone enable checks and wonder why nothing installs.
-    if (can("self_update")) return section;
-    const note = why("self_update") || "Updates are applied outside the app on this host.";
+    if (section.id === "updates") {
+      if (can("self_update")) return section;
+      const note = why("self_update") || "Updates are applied outside the app on this host.";
+      return {
+        ...section,
+        desc: section.desc + " " + note,
+        rows: section.rows.map((r) =>
+          r[0] === "update.enabled" ? [r[0], r[1], r[2], r[3] + " " + note, r[4]] : r),
+      };
+    }
+    // Without the desktop shell there is no tray to retreat to: explain and
+    // disable, rather than offering a switch that would do nothing.
+    if (can("tray")) return section;
+    const note = why("tray") || "The tray is only available in the desktop app window.";
     return {
       ...section,
       desc: section.desc + " " + note,
-      rows: section.rows.map((r) =>
-        r[0] === "update.enabled" ? [r[0], r[1], r[2], r[3] + " " + note, r[4]] : r),
+      rows: section.rows.map((r) => [r[0], r[1], r[2], r[3], { ...r[4], unavailable: note }]),
     };
   });
 }
@@ -137,6 +154,14 @@ export async function mount({ root, signal }) {
       });
       const state = el("span", { class: "text-sm muted", text: cur ? "On" : "Off" });
       input.addEventListener("change", () => { state.textContent = input.checked ? "On" : "Off"; });
+      // Keep the unavailable marker separate from the transient saving state.
+      if (o.unavailable) {
+        input.disabled = true;
+        input.classList.add("is-unavailable");
+        input.title = o.unavailable;
+      } else {
+        input.classList.remove("is-unavailable");
+      }
       return el("label", { class: "switch" }, [input, el("span", { class: "switch__track" }), state]);
     }
 
@@ -242,7 +267,8 @@ export async function mount({ root, signal }) {
     } catch (e) { toast("save: " + e.message, "err"); }
     finally {
       saving = false;
-      for (const input of inputs) input.disabled = false;
+      // Re-enable only what the user may edit; a host-gated control stays off.
+      for (const input of inputs) input.disabled = input.classList.contains("is-unavailable");
       dirtyState();
     }
   }

@@ -114,7 +114,7 @@ def _wait_for(url: str, timeout: float = 30.0, *,
     return False
 
 
-def _run_server() -> None:
+def _run_server(desktop=None) -> None:
     global _server
     import uvicorn
     from zcode_gateway.app import create_app
@@ -129,9 +129,13 @@ def _run_server() -> None:
         try:
             _server = None
             cfg = load_config(os.environ.get("ZCODE_GATEWAY_CONFIG") or None)
+            if desktop is not None:
+                cfg.desktop = desktop
             global _shutdown_admin_key
             _shutdown_admin_key = cfg.server.admin_key
             app = create_app(cfg)
+            if desktop is not None:
+                app.state.desktop_tray = True
             config = uvicorn.Config(
                 app, host=cfg.server.host, port=cfg.server.port,
                 log_level="info", access_log=False, log_config=None,
@@ -172,10 +176,10 @@ def _run_server() -> None:
         time.sleep(min(2 ** attempts, 15))
 
 
-def _server_worker() -> None:
+def _server_worker(desktop=None) -> None:
     global _server_error
     try:
-        _run_server()
+        _run_server(desktop)
         _server_error = RuntimeError("Gateway stopped")
     except BaseException as exc:
         _server_error = exc
@@ -303,14 +307,16 @@ def main() -> None:
                 "Close it first, then start this one.")
         return
 
-    threading.Thread(target=_server_worker, daemon=True, name="gateway").start()
+    native_window = _webview2_available()
+    desktop = cfg.desktop if sys.platform == "win32" and native_window else None
+    threading.Thread(target=_server_worker, args=(desktop,), daemon=True, name="gateway").start()
     browser_fallback = False
     if not _wait_for(url, context=context):
         if _server is not None:
             _server.should_exit = True
         _notify("Zcode Gateway could not start. Check the gateway log for details.")
         raise SystemExit(1) from _server_error
-    elif not _webview2_available():
+    elif not native_window:
         # native window impossible on this machine: install prompt + browser
         browser_fallback = _offer_webview2_or_browser(url)
 
@@ -326,16 +332,19 @@ def main() -> None:
         raise SystemExit(1) from _server_error
 
     import webview
-    webview.create_window(
+    window = webview.create_window(
         "Zcode Gateway", url,
         width=1280, height=800, min_size=(980, 620),
         background_color="#0f1115", text_select=True)
+    if desktop is not None:
+        tray = _TrayIcon(window, desktop)
+        window.events.before_show += tray.install
     webview.start(gui="edgechromium")
 
     # The window closed. edgechromium/pythonnet leave non-daemon threads that
     # keep the interpreter — and with it the port and the single-instance
     # mutex — alive forever, so the next launch hits the "already running"
-    # alert. Hard-exit: window close must mean the tool actually quit.
+    # alert. Hard-exit after the window actually closes (not when it hides).
     # Let the server finish the application lifespan before exiting.
     if _server is not None:
         _server.should_exit = True
@@ -343,6 +352,84 @@ def main() -> None:
     else:
         _shutdown_generator()
     os._exit(0)
+
+
+class _TrayIcon:
+    """Keep the gateway running while its WinForms window is hidden."""
+
+    def __init__(self, window, desktop):
+        self._window = window
+        self._desktop = desktop
+        self._quitting = False
+        self._restoring = False
+        self._notify = None
+
+    def install(self) -> None:
+        # before_show runs inline on the WinForms thread after the form exists.
+        from webview.platforms.winforms import BrowserView
+        from System.Drawing import Icon, SystemIcons
+        from System.Windows.Forms import (CloseReason, ContextMenuStrip, FormWindowState,
+                                          MouseButtons, NotifyIcon)
+
+        self._form = BrowserView.instances[self._window.uid]
+        self._user_close = CloseReason.UserClosing
+        self._minimized = FormWindowState.Minimized
+        self._normal = FormWindowState.Normal
+        path = Path(getattr(sys, "_MEIPASS", _exe_dir())) / "assets" / "zcode.ico"
+        self._icon = Icon(str(path)) if path.is_file() else None
+        self._menu = ContextMenuStrip()
+        open_item = self._menu.Items.Add("Open AutoZCoder")
+        quit_item = self._menu.Items.Add("Quit")
+        open_item.Click += lambda *_: self.show()
+        quit_item.Click += lambda *_: self.quit()
+        self._notify = NotifyIcon()
+        self._notify.Icon = self._icon if self._icon is not None else SystemIcons.Application
+        self._notify.Text = "AutoZCoder"
+        self._notify.ContextMenuStrip = self._menu
+        self._notify.MouseClick += lambda _, args: self.show() if args.Button == MouseButtons.Left else None
+        self._form.FormClosing += self._on_closing
+        self._form.Resize += self._on_resize
+        self._form.Disposed += self._dispose
+
+    def _dispose(self, *_):
+        self._notify.Dispose()
+        self._menu.Dispose()
+        if self._icon is not None:
+            self._icon.Dispose()
+
+    def show(self) -> None:
+        self._restoring = True
+        try:
+            self._form.Show()
+            if self._form.WindowState == self._minimized:
+                self._form.WindowState = self._normal
+            self._form.Activate()
+            self._notify.Visible = False
+        finally:
+            self._restoring = False
+
+    def _hide(self) -> bool:
+        try:
+            self._notify.Visible = True
+        except Exception as exc:
+            print(f"[tray] {exc!r}", file=sys.stderr, flush=True)
+            return False
+        self._form.Hide()
+        return True
+
+    def _on_closing(self, _, args) -> None:
+        if (not args.Cancel and args.CloseReason == self._user_close
+                and not self._quitting and self._desktop.close_to_tray):
+            args.Cancel = self._hide()
+
+    def _on_resize(self, *_):
+        if (not self._quitting and not self._restoring and self._desktop.minimize_to_tray
+                and self._form.Visible and self._form.WindowState == self._minimized):
+            self._hide()
+
+    def quit(self) -> None:
+        self._quitting = True
+        self._form.Close()
 
 
 def _shutdown_generator() -> None:

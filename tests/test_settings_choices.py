@@ -96,16 +96,19 @@ def test_every_editable_setting_round_trips(tmp_path, monkeypatch):
         "models.auto_free_fallback.enabled": False, "models.default_effort": "max",
         "models.pacing.enabled": False, "models.pacing.min_gap_ms": 75, "models.pacing.max_gap_ms": 175,
         "update.enabled": False, "update.interval_hours": 2.5,
+        "desktop.close_to_tray": True, "desktop.minimize_to_tray": True,
     }
     assert values.keys() == _EDITABLE.keys()
     headers = {"Authorization": f"Bearer {cfg.server.admin_key}"}
     with TestClient(app) as client:
         result = client.put("/admin/dash/settings", headers=headers, json={"values": values})
         assert result.status_code == 200, result.json()
+        # Tray behaviour is read live by the desktop shell; nothing to restart.
         assert result.json()["restart_required"]
         assert client.get("/admin/dash/settings", headers=headers).json()["values"] == values
         for invalid in ({"server.port": 1.5}, {"logging.capture": []}, {"accounts.dir": " "},
-                        {"upstream.max_attempts": 0}, {"models.pacing.min_gap_ms": 200}):
+                        {"upstream.timeout_read": -1}, {"upstream.max_attempts": 0},
+                        {"models.pacing.min_gap_ms": 200}, {"desktop.close_to_tray": "maybe"}):
             assert client.put("/admin/dash/settings", headers=headers,
                               json={"values": invalid}).status_code == 400
     effective = load_config(conf).model_dump()
@@ -116,3 +119,14 @@ def test_every_editable_setting_round_trips(tmp_path, monkeypatch):
         if path.startswith("accounts.") and path != "accounts.source":
             actual = "./" + Path(actual).name
         assert actual == value, path
+    # Tray behaviour is read live by the desktop shell: a tray-only save
+    # needs no restart, and nothing else on disk is disturbed.
+    with TestClient(app) as client:
+        live_desktop = app.state.app_state.cfg.desktop
+        only_tray = client.put("/admin/dash/settings", headers=headers,
+                               json={"values": {"desktop.close_to_tray": False}})
+        assert only_tray.status_code == 200, only_tray.json()
+        assert only_tray.json()["restart_required"] is False
+        assert app.state.app_state.cfg.desktop is live_desktop
+        assert live_desktop.close_to_tray is False
+        assert load_config(conf).desktop.close_to_tray is False
