@@ -376,13 +376,15 @@ async def export_account(request: Request, account_id: str,
 @router.post("/accounts/purge_drained")
 async def purge_drained_accounts(request: Request,
                                  key: str = Depends(admin_key)) -> dict:
-    """Remove drained AND dead accounts.
+    """Remove drained, dead AND suspended/banned accounts.
 
     Drained: quota data exists AND every bucket is empty with no pending
     reset. Dead: state is DEAD (plan lost / credential invalid / auth
     strikes) — the user clicking purge after seeing red accounts expects
     them GONE, files included; keeping them as "unknown" (empty quotas)
-    left plan-lost zombies un-purgeable.
+    left plan-lost zombies un-purgeable. Suspended/banned: upstream parks
+    the whole plan for misuse and no cooldown clears it, so the account
+    stays unusable even after the park's release time.
     Takes them out of rotation, deletes their snapshot file from the
     accounts/ folder."""
     return await _purge_drained(get_state(request))
@@ -402,6 +404,19 @@ async def _purge_drained(state, *, review=None) -> dict:
         state.account_persist_lock = asyncio.Lock()
     async with state.account_persist_lock, state.pool._lock:
         return _purge_locked(state, review)
+
+
+_SUSPENSION_MARKERS = ("suspended", "banned", "disabled for misuse")
+
+
+def _suspended_account(account) -> bool:
+    """Upstream suspension/ban is account-level and only support clears it, so
+    an expired park does not make the account usable again."""
+    texts = [account.last_error]
+    texts += [info.get("message") for info in account.model_cap_info.values()]
+    texts += [entry.get("code") for entry in account.error_history]
+    return any(marker in str(text or "").lower()
+               for text in texts for marker in _SUSPENSION_MARKERS)
 
 
 def _purge_locked(state, review):
@@ -426,6 +441,9 @@ def _purge_locked(state, review):
             (q.get("pending_remaining") or 0) > 0 or (q.get("resets_at") or 0) > 0
             for q in quotas.values()
         )
+        if _suspended_account(account):
+            candidates.append(account)   # suspension never lifts by waiting
+            continue
         if not is_dead and not drained:
             if not quotas:
                 kept_unknown += 1

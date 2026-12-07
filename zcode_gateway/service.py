@@ -21,7 +21,7 @@ from .zcode_protocol import MessageAccumulator, OpenAITranslator, usage_openai
 from .upstream import (build_headers, build_upstream_body, iter_sse_events, sse_frame,
                        parse_upstream_error, anthropic_error, openai_error, TransportError,
                        is_block_code, is_entitlement_code, client_not_supported, CLIENT_NOT_SUPPORTED_PARK_S,
-                       suspended_account, SUSPENDED_PARK_S,
+                       suspended_account,
                        REQUIRE_INCREMENTAL, StreamingRelayUnsupported)
 from .registry import model_caps
 
@@ -72,6 +72,7 @@ class StreamHandle:
     # used to retry a stream that died before any content reached the client
     reopen: object = None
     credentials: tuple | None = None
+    is_disconnected: object = None
 
 @dataclass
 class CallResult:
@@ -204,10 +205,11 @@ class ChatService:
             # per account only spreads a pool-wide outage over 15 minutes of
             # misleading state. Park briefly and name the real cause instead.
             if suspended_account(message):
-                # Every model answers 3012 on a suspended account, so rest the
-                # whole account instead of one model lane.
-                await self.pool.cool(account, int(SUSPENDED_PARK_S),
-                                     reason='ACCOUNT_SUSPENDED',
+                # Every model answers 3012 on a banned account and no cooldown
+                # clears it. Retire it now so the router rotates permanently;
+                # a two-hour park only re-feeds the ban to later sessions.
+                await self.pool.kill(account, 'Start Plan banned for misuse; sign in with another account',
+                                     cause='account_suspended',
                                      expected_credentials=expected_credentials)
             elif client_not_supported(message):
                 await self.pool.cap_model(account, model,
@@ -342,7 +344,7 @@ class ChatService:
                     ' - retrying transparently' if retry else '')
 
     async def _after_stream_failure(self, handle, exc, *, committed, events, retries_left,
-                                    early_sse_error=False):
+                                    early_sse_error=False, is_disconnected=None):
         """Log a mid-stream failure; return a freshly opened handle when the
         failure is retryable and nothing has been sent to the client."""
         will_retry = (not committed) and retries_left > 0 and self._retryable(
@@ -361,7 +363,7 @@ class ChatService:
                                    exc.retry_after)
         else:
             delay = 0.15
-        await asyncio.sleep(delay)
+        await wait_for_retry(delay, is_disconnected)
         try:
             return await reopen()
         except asyncio.CancelledError:
@@ -429,7 +431,8 @@ class ChatService:
                 raise asyncio.CancelledError()
             try:
                 return await self._open_model_stream_once(payload, model=model, variant=variant,
-                    dialect=dialect, client_key=client_key, tried=tried, recent=recent)
+                    dialect=dialect, client_key=client_key, tried=tried, recent=recent,
+                    is_disconnected=is_disconnected)
             except UpstreamFailure as exc:
                 if not is_model_overload(exc.status, exc.code):
                     raise
@@ -442,7 +445,7 @@ class ChatService:
                 await wait_for_retry(delay, is_disconnected)
 
     async def _open_model_stream_once(self, payload, *, model, variant='anthropic', dialect='openai',
-                                      client_key='anonymous', tried=(), recent=None):
+                                      client_key='anonymous', tried=(), recent=None, is_disconnected=None):
         if not self.registry.knows(model):
             raise UpstreamFailure(400, 'unknown_model', f'unknown ZCode model: {model}')
         # fail fast while the egress IP is edge-blocked: every account would
@@ -583,7 +586,7 @@ class ChatService:
                         recent.append(account.id)
                         continue
                 handle = StreamHandle(account, headers, body, resp, variant, time.time(),
-                                      credentials=credentials)
+                                      credentials=credentials, is_disconnected=is_disconnected)
                 handle.events = upstream_events(resp)
                 # a clean stream through the CDN is evidence any prior edge
                 # block has lifted
@@ -749,7 +752,7 @@ class ChatService:
                 except (httpx.HTTPError, ValueError, KeyError, UpstreamFailure) as exc:
                     fresh = await self._after_stream_failure(
                         handle, exc, committed=committed, events=seen, retries_left=retries_left,
-                        early_sse_error=exc is early_error)
+                        early_sse_error=exc is early_error, is_disconnected=getattr(handle, 'is_disconnected', None))
                     if fresh is None:
                         if exc is early_error:
                             await self._apply_error(handle.account, model, exc.status, exc.code,
@@ -827,7 +830,8 @@ class ChatService:
                 # non-streaming: nothing has reached the client, so a cut or
                 # truncated stream is retried whatever it had produced so far
                 fresh = await self._after_stream_failure(
-                    handle, exc, committed=False, events=seen, retries_left=retries_left)
+                    handle, exc, committed=False, events=seen, retries_left=retries_left,
+                    is_disconnected=is_disconnected)
                 if fresh is None:
                     raise
                 retries_left -= 1
@@ -836,7 +840,8 @@ class ChatService:
                              '{"error":"malformed stream"}', (time.time() - handle.started)*1000,
                              client_key, dialect, model, accumulator.message.get('usage') or {})
                 fresh = await self._after_stream_failure(
-                    handle, exc, committed=False, events=seen, retries_left=retries_left)
+                    handle, exc, committed=False, events=seen, retries_left=retries_left,
+                    is_disconnected=is_disconnected)
                 if fresh is None:
                     raise UpstreamFailure(502, 'invalid_stream', 'ZCode returned an incomplete or malformed response') from exc
                 retries_left -= 1

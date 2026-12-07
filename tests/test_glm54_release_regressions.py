@@ -150,6 +150,78 @@ async def test_purge_keeps_pending_account_before_and_after_window_start(tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_purge_removes_suspended_account_and_snapshot(tmp_path):
+    snapshot = tmp_path / "suspended@example.com.txt"
+    snapshot.write_text("account_id: suspended\nemail: suspended@example.com\n"
+                        "token: fixture-token\n", encoding="utf-8")
+    account = Account(id="suspended", access_token="fixture-token",
+                      notes={"file": snapshot.name})
+    account.model_caps["GLM-5.4"] = time.time() + 3600
+    account.model_cap_info["GLM-5.4"] = {
+        "code": "UNUSUAL_ACTIVITY",
+        "message": "Your Start Plan has been disabled for misuse, such as proxying it to non-ZCode clients.",
+    }
+    cfg = Config()
+    cfg.accounts.dir = str(tmp_path)
+    pool = PoolManager(cfg.pool, [account])
+    state = SimpleNamespace(pool=pool, cfg=cfg)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(app_state=state)))
+    try:
+        result = await api_admin.purge_drained_accounts(request, key="fixture")
+        assert result["count"] == 1
+        assert result["purged"][0]["id"] == "suspended"
+        assert result["purged"][0]["file_deleted"] is True
+        assert not snapshot.exists()
+        assert await pool.all() == []
+    finally:
+        await pool.aclose()
+
+
+@pytest.mark.asyncio
+async def test_purge_keeps_account_with_ordinary_quota_cap(tmp_path):
+    account = Account(id="quota", access_token="fixture", notes={
+        "quotas": {"GLM-5.4": {"remaining": 500}},
+    })
+    account.model_caps["GLM-5.4"] = time.time() + 3600
+    account.model_cap_info["GLM-5.4"] = {
+        "code": "MODEL_CAPPED",
+        "message": "daily ZCode token quota exhausted",
+    }
+    cfg = Config()
+    cfg.accounts.dir = str(tmp_path)
+    pool = PoolManager(cfg.pool, [account])
+    state = SimpleNamespace(pool=pool, cfg=cfg)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(app_state=state)))
+    try:
+        assert (await api_admin.purge_drained_accounts(request, key="fixture"))["count"] == 0
+        assert await pool.all() == [account]
+    finally:
+        await pool.aclose()
+
+
+@pytest.mark.asyncio
+async def test_purge_removes_whole_account_suspension(tmp_path):
+    parked = Account(id="parked", access_token="fixture-one", state=AccountState.COOLING)
+    parked.last_error = "ACCOUNT_SUSPENDED"
+    recovered = Account(id="recovered", access_token="fixture-two")
+    recovered.last_error = "RATE_LIMITED:GLM-5.4"
+    recovered.error_history.append(
+        {"ts": time.time(), "status": None, "code": "ACCOUNT_SUSPENDED",
+         "message": "", "state": "cooling"})
+    cfg = Config()
+    cfg.accounts.dir = str(tmp_path)
+    pool = PoolManager(cfg.pool, [parked, recovered])
+    state = SimpleNamespace(pool=pool, cfg=cfg)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(app_state=state)))
+    try:
+        result = await api_admin.purge_drained_accounts(request, key="fixture")
+        assert {p["id"] for p in result["purged"]} == {"parked", "recovered"}
+        assert await pool.all() == []
+    finally:
+        await pool.aclose()
+
+
+@pytest.mark.asyncio
 async def test_reviewed_purge_rejects_changed_candidates(tmp_path):
     cfg = Config()
     cfg.accounts.dir = str(tmp_path)

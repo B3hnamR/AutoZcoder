@@ -1,5 +1,6 @@
 """Mid-stream failures: the real cause is logged, and a stream that dies before
 any content reached the client is re-opened transparently (never replayed)."""
+import asyncio
 import logging
 from types import SimpleNamespace
 
@@ -176,6 +177,19 @@ async def test_permanent_upstream_error_before_content_is_logged_without_retry(s
     assert len(service.client.calls) == 1 and b'invalid input' in out
     assert b'event: message_start' not in out
     assert 'invalid_request_error: invalid input' in caplog.text
+    assert await idle(service)
+
+
+@pytest.mark.asyncio
+async def test_midstream_backoff_stops_on_disconnect(service):
+    handle = await service.open_stream(dict(REQ), model='GLM-5.4')
+    handle.reopen = lambda: pytest.fail('must not reopen after disconnect')
+    async def disconnected():
+        return True
+    with pytest.raises(asyncio.CancelledError):
+        await service._after_stream_failure(
+            handle, UpstreamFailure(502, 'truncated_stream', 'cut'), committed=False,
+            events=1, retries_left=1, is_disconnected=disconnected)
     assert await idle(service)
 
 

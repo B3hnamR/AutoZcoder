@@ -156,14 +156,23 @@ CLIENT_NOT_SUPPORTED_MARKERS = ("official zcode client", "client is not supporte
 CLIENT_NOT_SUPPORTED_PARK_S = 120.0
 # The suspension flavor of 3012 is account-level and only support clears it.
 SUSPENDED_PARK_S = 7200.0
+# Same ban, different upstream wording: "Your Start Plan has been disabled for
+# misuse, such as proxying it to non-ZCode clients." Also permanent.
+SUSPENSION_MARKERS = (
+    "suspended",
+    "disabled for misuse",
+    "disabled for misuse, such as proxying",
+)
 
 
 def suspended_account(message: str | None) -> bool:
-    """Upstream 3012 with "account has been suspended for misusing the Start
-    Plan, such as proxying it to non-ZCode clients." Not a request shape issue
-    and not a quota: retrying the account in 15 minutes only burns a slot."""
+    """Permanent account-level Start Plan ban, in any upstream wording.
+
+    Not a request-shape issue and not a quota: cooling the account for 15
+    minutes only burns a slot; the ban never lifts by waiting.
+    """
     text = (message or "").lower()
-    return "suspended" in text and "start plan" in text
+    return "start plan" in text and any(marker in text for marker in SUSPENSION_MARKERS)
 
 
 def client_not_supported(message: str | None) -> bool:
@@ -371,20 +380,26 @@ class UpstreamClient:
         self._relay_clients: dict[str, httpx.AsyncClient] = {}
 
     async def _pace(self) -> None:
-        """Hold the shared lock for a randomized gap after the previous send.
-        Waiting INSIDE the lock is what serializes the gap: concurrent callers
-        queue, and each observes the gap of the one before it."""
+        """Reserve a slot in the global gap without holding the lock while sleeping.
+
+        The gap is measured between send reservations. Waiting outside the lock
+        lets concurrent callers sleep in parallel instead of queueing behind one
+        serialized 150-400ms delay per request.
+        """
         if self.pacing is None or not getattr(self.pacing, 'enabled', False):
             return
         import random as _random
         gap = _random.uniform(self.pacing.min_gap_ms / 1000.0,
                               self.pacing.max_gap_ms / 1000.0)
         async with UpstreamClient._pace_lock:
-            elapsed = time.monotonic() - UpstreamClient._last_send_at
-            wait = gap - elapsed
-            if wait > 0:
-                await asyncio.sleep(wait)
-            UpstreamClient._last_send_at = time.monotonic()
+            now = time.monotonic()
+            # Clamp the reservation so a burst cannot accumulate N gaps of
+            # head-of-line delay. Concurrent callers share at most one gap.
+            reserved = UpstreamClient._last_send_at + gap
+            wait = reserved - now
+            UpstreamClient._last_send_at = min(now + gap, max(now, reserved))
+        if wait > 0:
+            await asyncio.sleep(wait)
 
     async def aclose(self) -> None:
         for client in self._relay_clients.values():

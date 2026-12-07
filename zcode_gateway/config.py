@@ -233,7 +233,9 @@ class UpstreamConfig(BaseModel):
     base_url: str = "https://zcode.z.ai/api/v1"
     chat_path: str = "/zcode-plan/anthropic/v1/messages"
     timeout_connect: float = 15.0
-    timeout_read: float = 600.0
+    # Leave the client's own deadline headroom: long enough for slow links,
+    # short enough to fail and rotate before the caller's SDK times out.
+    timeout_read: float = 120.0
     max_attempts: int = 3
     # Native ZCode retries overloads up to 11 attempts with 2s exponential
     # backoff, capped at 60s, and 50-100% jitter. Quota failover stays separate.
