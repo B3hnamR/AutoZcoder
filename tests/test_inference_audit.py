@@ -501,6 +501,18 @@ async def test_unsupported_client_parks_briefly_and_names_the_cause():
 
 
 @pytest.mark.asyncio
+async def test_start_plan_ban_kills_account_not_just_parks_it():
+    service, _ = service_for([])
+    account = await service.pool.find("one")
+    await service._apply_error(
+        account, MODEL, 405, "3012",
+        "Your Start Plan has been disabled for misuse, such as proxying it to "
+        "non-ZCode clients. Please contact support.")
+    assert account.state is AccountState.DEAD
+    assert account.death_reason == 'account_suspended'
+
+
+@pytest.mark.asyncio
 async def test_genuine_unusual_activity_still_parks_for_the_full_window():
     service, _ = service_for([])
     account = await service.pool.find("one")

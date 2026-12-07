@@ -44,6 +44,9 @@ def test_suspension_is_told_apart_from_a_request_block():
     suspended = ("Your account has been suspended for misusing the Start Plan, "
                  "such as proxying it to non-ZCode clients. Please contact support.")
     assert suspended_account(suspended)
+    banned = ("Your Start Plan has been disabled for misuse, such as proxying "
+              "it to non-ZCode clients. Please contact support.")
+    assert suspended_account(banned)
     assert not suspended_account("request has been blocked due to unusual activity.")
     assert not suspended_account(None)
     assert SUSPENDED_PARK_S >= 3600
@@ -201,6 +204,22 @@ async def test_pacing_gate_enforces_gap():
         await client._pace()          # second call must wait the full gap
         elapsed = time.monotonic() - t0
         assert elapsed >= 0.19        # ~200ms gap (tolerance for timer slop)
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_pacing_concurrent_sends_do_not_serialize():
+    """Each caller reserves a slot in parallel; the total wait is one gap, not N."""
+    cfg = UpstreamConfig(base_url="https://zcode.z.ai/api/v1", chat_path="/x")
+    pacing = PacingConfig(enabled=True, min_gap_ms=300, max_gap_ms=300)
+    client = UpstreamClient(cfg, pacing=pacing)
+    try:
+        UpstreamClient._last_send_at = 0.0
+        t0 = time.monotonic()
+        await asyncio.gather(*(client._pace() for _ in range(4)))
+        elapsed = time.monotonic() - t0
+        assert elapsed < 0.8        # serialized would cost ~1.2s
     finally:
         await client.aclose()
 

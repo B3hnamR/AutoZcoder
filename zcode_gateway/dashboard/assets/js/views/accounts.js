@@ -146,8 +146,8 @@ async function claimStart(id, mode) {
 async function purgeDrained(reload) {
   const ok = await confirmDialog({
     title: "Purge drained accounts?",
-    body: "Removes dead accounts and accounts with 0 tokens left on ALL models, and DELETES their "
-        + "snapshot file from the accounts folder.\n\n"
+    body: "Removes dead, suspended/banned, and drained accounts (0 tokens left on ALL models), "
+        + "and DELETES their snapshot file from the accounts folder.\n\n"
         + "Accounts whose quota resets later today are kept.",
     okLabel: "Purge",
     danger: true,

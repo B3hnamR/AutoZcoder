@@ -101,6 +101,40 @@ def test_signup_worker_single_domain_without_list():
     assert mail.email.endswith("@a.com")
 
 
+def _mail_tm_class():
+    """Load MailTM from generator/main.py without running the script."""
+    tree = ast.parse(MAIN.read_text(encoding="utf-8"))
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "MailTM")
+    ns = {"random": random, "string": string, "logging": logging,
+          "logger": logging.getLogger("test-mail-tm")}
+    exec(compile(ast.Module([cls], []), str(MAIN), "exec"), ns)
+    return ns["MailTM"]
+
+
+def _assert_password_shape(password, alphabet):
+    assert len(password) == 16
+    assert any(c.isdigit() for c in password), "password needs a number"
+    assert set(password) <= set(alphabet)
+
+
+def test_catch_all_passwords_always_contain_a_digit():
+    mail = _catch_all_mail_class({"ZAI_MAIL_DOMAIN": "a.com"})()
+    alphabet = string.ascii_letters + string.digits + "!@#$%*"
+    for _ in range(300):
+        assert mail.create_account()
+        _assert_password_shape(mail.password, alphabet)
+
+
+def test_mail_tm_passwords_always_contain_a_digit():
+    mail = _mail_tm_class()()
+    mail.get_domain = lambda: "mail.tm"
+    mail.session.post = lambda *a, **k: SimpleNamespace(status_code=201, json=dict)
+    alphabet = string.ascii_letters + string.digits + "!@#$%^&*"
+    for _ in range(300):
+        assert mail.create_account()
+        _assert_password_shape(mail.password, alphabet)
+
+
 MAIL_JS = (Path(__file__).resolve().parents[1] / "zcode_gateway" / "dashboard" / "assets"
            / "js" / "views" / "generator" / "mail.js")
 VALID = ["b3hnamr.me", "mail.example.co.uk", "xn--d1acufc.xn--p1ai", "example.xn--p1ai"]

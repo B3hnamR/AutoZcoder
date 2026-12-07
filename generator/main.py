@@ -726,7 +726,9 @@ class MailTM:
 
         username = ''.join(random.choices(string.ascii_lowercase + string.digits, k=10))
         self.email = f"{username}@{domain}"
-        self.password = ''.join(random.choices(string.ascii_letters + string.digits + '!@#$%^&*', k=16))
+        chars = ''.join(random.choices(string.ascii_letters + string.digits + '!@#$%^&*', k=15))
+        pos = random.randrange(16)
+        self.password = chars[:pos] + random.choice(string.digits) + chars[pos:]
 
         payload = {
             'address': self.email,
@@ -1570,8 +1572,10 @@ class CatchAllMail:
             return False
         local = 'zai' + ''.join(random.choices(string.ascii_lowercase + string.digits, k=10))
         self.email = f"{local}@{self._pick_domain()}"
-        self.password = ''.join(random.choices(
-            string.ascii_letters + string.digits + "!@#$%*", k=16))
+        chars = ''.join(random.choices(
+            string.ascii_letters + string.digits + "!@#$%*", k=15))
+        pos = random.randrange(16)
+        self.password = chars[:pos] + random.choice(string.digits) + chars[pos:]
         return True
 
     def get_token(self) -> bool:
