@@ -180,7 +180,14 @@ def wrangler_argv(npx: str, *args: str) -> list[str]:
         specs = [*specs, "wrangler@4"]
     if not any(s.split("@")[0] == "node" for s in specs):
         specs.insert(0, "node@22")
-    argv = [npx, "--yes"]
+    launcher = [npx]
+    if os.name == "nt":
+        node_dir = Path(npx).parent
+        node = node_dir / "node.exe"
+        cli = node_dir / "node_modules" / "npm" / "bin" / "npx-cli.js"
+        if node.is_file() and cli.is_file():
+            launcher = [str(node), str(cli)]
+    argv = [*launcher, "--yes"]
     for spec in specs:
         argv += ["--package", spec]
     return [*argv, "--", "wrangler", *args]
@@ -201,6 +208,8 @@ def _error_line(text: str, limit: int = 220) -> str:
     lines = [ln.strip() for ln in cleaned.splitlines()
              if ln.strip() and not _NOISE_LINE.match(ln)]
     for line in lines:
+        if "is not recognized as an internal or external command" in line.lower():
+            return line[:limit]
         if line.lower().startswith(_ERROR_LINE) or " error" in line.lower():
             return line[:limit]
     return lines[-1][:limit] if lines else "no output"
@@ -3346,9 +3355,26 @@ class GeneratorManager:
                 self._save_mail_config()
 
         # 1) auth: whoami first — if logged in, skip the browser entirely
-        r = run(wrangler_argv(npx, "whoami"), timeout=90,
-                env_extra={"CLOUDFLARE_ACCOUNT_ID": account_id} if account_id else None)
+        try:
+            r = run(wrangler_argv(npx, "whoami"), timeout=90,
+                    env_extra={"CLOUDFLARE_ACCOUNT_ID": account_id} if account_id else None)
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": "Wrangler authentication check timed out. Check connectivity to Cloudflare and retry."}
+        except OSError as exc:
+            return {"ok": False, "error": self._redact_mail_result(
+                f"Could not launch Wrangler for the authentication check: {type(exc).__name__}: {exc}")}
         out = _clean_output((r.stdout or "") + (r.stderr or ""))
+        unauthenticated = any(message in out.lower() for message in ("not authenticated", "not logged in"))
+        if r.returncode != 0 and not unauthenticated:
+            return {"ok": False, "error": self._redact_mail_result(
+                f"Wrangler authentication check failed (exit {r.returncode}): {_error_line(out)}")}
+        if "You are logged in" not in out:
+            if self._cf_has_auth():
+                return {"ok": False, "error": self._redact_mail_result(
+                    "Wrangler could not authenticate with the configured Cloudflare credentials: " + _error_line(out))}
+            if not unauthenticated:
+                return {"ok": False, "error": self._redact_mail_result(
+                    "Wrangler authentication check returned an unexpected response: " + _error_line(out))}
         if "You are logged in" not in out and _is_headless():
             # a browser login would hang for ~14 minutes on a server with no
             # display (and its localhost callback is unreachable anyway)

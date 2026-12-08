@@ -2,6 +2,7 @@
 surviving a flaky api.z.ai / network blip."""
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
@@ -96,6 +97,58 @@ def test_wrangler_override_accepts_a_path_or_specs(monkeypatch, tmp_path):
     argv = gen_mod.wrangler_argv("npx", "deploy")
     assert "wrangler@4.40.2" in argv and "node@22" in argv
     assert "wrangler@4" not in argv
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows npm launcher")
+def test_windows_wrangler_bypasses_batch_shim_in_spaced_path(tmp_path, monkeypatch):
+    monkeypatch.delenv("ZAI_WRANGLER", raising=False)
+    node_dir = tmp_path / "Node With Spaces"
+    cli = node_dir / "node_modules" / "npm" / "bin" / "npx-cli.js"
+    cli.parent.mkdir(parents=True)
+    cli.write_text("console.log(process.argv.slice(2).join('|'))", encoding="utf-8")
+    import shutil
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required for the Windows launch regression")
+    shutil.copy2(node, node_dir / "node.exe")
+    argv = gen_mod.wrangler_argv(str(node_dir / "npx.cmd"), "whoami")
+    assert argv[:2] == [str(node_dir / "node.exe"), str(cli)]
+    result = gen_mod._run_capture(argv, cwd=str(tmp_path), timeout=10)
+    assert result.returncode == 0
+    assert result.stdout.strip().endswith("wrangler|whoami")
+
+
+def test_windows_command_error_preserves_rejected_command():
+    text = "'C:\\Program' is not recognized as an internal or external command,\noperable program or batch file."
+    assert gen_mod._error_line(text).startswith("'C:\\Program' is not recognized")
+
+
+@pytest.mark.parametrize("outcome,credentials,expected", [
+    (_proc("'C:\\Program' is not recognized as an internal or external command,\noperable program or batch file.", 1), False, "exit 1"),
+    (_proc(NOT_LOGGED_IN), True, "configured Cloudflare credentials"),
+    (_proc("unexpected tool output"), False, "unexpected response"),
+    (subprocess.TimeoutExpired("npx", 90), False, "timed out"),
+    (FileNotFoundError("npx not found"), False, "Could not launch Wrangler"),
+])
+def test_deploy_auth_check_failure_does_not_start_oauth(tmp_path, monkeypatch, outcome, credentials, expected):
+    mgr = _mgr(tmp_path)
+    monkeypatch.setattr(mgr, "_ensure_node", lambda progress=None: {"ok": True, "npx": "npx"})
+    monkeypatch.setattr(mgr, "export_worker", lambda: {"ok": True, "path": str(tmp_path)})
+    monkeypatch.setattr(mgr, "_cf_has_auth", lambda: credentials)
+    mgr.mail_cfg["cf_account_id"] = "a" * 32
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        assert args[-1] == "whoami"
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(gen_mod, "_run_capture", run)
+    result = mgr.deploy_worker()
+    assert not result["ok"] and expected in result["error"]
+    assert len(calls) == 1
 
 
 def test_node_crash_keeps_the_reason_instead_of_the_version_trailer(tmp_path):
