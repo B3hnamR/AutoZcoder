@@ -23,6 +23,7 @@ def test_openai_bootstrap_keeps_caller_instruction_and_tools():
     assert body['messages'][0]=={'role':'system','content':[{'type':'text','text':'Answer in Persian.'}]}
     assert body['messages'][1]['content'][0]['text']=='hi'
     assert [t['name'] for t in body['tools']]==['weather']
+    assert body['tool_choice'] == {'type': 'auto'}
     assert payload==original
 
 
@@ -51,6 +52,23 @@ def test_plain_native_system_kept_after_bootstrap():
     assert body['system'][2]['cache_control']=={'type':'ephemeral'}
     assert len(body['system'])==3
     assert 'tools' not in body
+    assert 'tool_choice' not in body
+
+
+@pytest.mark.parametrize('model', ['GLM-5.4', 'GLM-5.3-Flash'])
+@pytest.mark.parametrize('choice', [None, {'type': 'tool', 'name': 'weather'}])
+def test_native_tool_choice_preserves_explicit_mode_and_defaults_to_auto(model, choice):
+    messages = [{'role': 'user', 'content': 'Fixture question'},
+                {'role': 'system', 'content': 'Fixture environment'}]
+    native = {'messages': messages, 'tools': [
+        {'name': 'weather', 'description': 'Fixture tool', 'input_schema': {'type': 'object'}}],
+        'tool_choice': choice, 'thinking': {'type': 'enabled'}, 'output_config': {'effort': 'high'}}
+    body = build_body({'model': model, '_anthropic': native})
+    assert body['tool_choice'] == (choice or {'type': 'auto'})
+    assert body['messages'][1] == messages[1]
+    assert body['thinking'] == {'type': 'enabled'}
+    assert body['output_config'] == {'effort': 'high'}
+    assert native['tool_choice'] == choice
 
 
 @pytest.mark.parametrize('payload',[{'reasoning_effort':'none'},{'thinking':{'type':'disabled'}},
