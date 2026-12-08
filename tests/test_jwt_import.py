@@ -17,6 +17,11 @@ IDENT = "99aa3247-908c-433c-874f-616aa15d6e02"
 HEADERS = {"Authorization": "Bearer test-admin"}
 
 
+@pytest.fixture(autouse=True)
+def no_saved_runtime_generator_config(monkeypatch):
+    monkeypatch.setattr("zcode_gateway.api_dash._start_saved_vpns", lambda _: None)
+
+
 def jwt(**extra):
     def part(value):
         return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
@@ -29,6 +34,8 @@ def config(tmp_path):
     cfg.accounts.dir = str(tmp_path / "accounts")
     cfg.accounts.pool_file = str(tmp_path / "pool.json")
     cfg.store.sqlite_path = str(tmp_path / "gateway.db")
+    cfg.logging.capture_dir = str(tmp_path / "logs")
+    cfg.pool.balance_poll_seconds = 0
     cfg.update.enabled = False
     return cfg
 
@@ -295,3 +302,118 @@ def test_invalid_transfer_never_reaches_provider(tmp_path, monkeypatch, changes)
                              json={"token": json.dumps(bundle)})
         assert result.status_code == 400
         assert not list(tmp_path.rglob("*.txt"))
+
+
+def test_copy_account_password_is_fresh_private_and_absent_from_other_surfaces(tmp_path):
+    from zcode_gateway.accounts_dir import write_snapshot
+    from zcode_gateway.accounts_dir_bridge import mint_and_register
+
+    cfg = config(tmp_path)
+    first_secret, next_secret = "Dummy-First-Password-42!", "Dummy-Next-Password-42!"
+    generated = mint_and_register(cfg.accounts.dir, "owner@example.test", jwt(), password=first_secret)
+    path = Path(cfg.accounts.dir) / generated.notes["file"]
+    with TestClient(create_app(cfg), client=("127.0.0.1", 50000)) as client:
+        rows = client.get("/admin/accounts", headers=HEADERS)
+        assert rows.json()["accounts"][0]["has_password"] is True
+        pool = client.app.state.app_state.pool
+        account = client.portal.call(pool.find, IDENT)
+        assert "password" not in account.notes
+        assert first_secret not in json.dumps(account.to_public())
+        for url in ("/admin/accounts", "/admin/pool/state", "/admin/accounts/export",
+                    f"/admin/accounts/{IDENT}/export", f"/admin/accounts/{IDENT}/token"):
+            response = client.get(url, headers=HEADERS)
+            assert response.status_code == 200, response.text
+            assert first_secret not in response.text
+            assert '"password"' not in response.text
+        assert client.post("/admin/pool/persist", headers=HEADERS).status_code == 200
+        assert first_secret not in Path(cfg.accounts.pool_file).read_text(encoding="utf-8")
+        copy = client.get(f"/admin/accounts/{IDENT}/password", headers=HEADERS)
+        assert copy.status_code == 200
+        assert copy.json() == {"password": first_secret}
+        assert copy.headers["cache-control"] == "no-store, private"
+        assert copy.headers["pragma"] == "no-cache"
+        write_snapshot(path, {**parse_snapshot(path), "password": next_secret})
+        assert client.get(f"/admin/accounts/{IDENT}/password", headers=HEADERS).json() == {"password": next_secret}
+        path.unlink()
+        missing = client.get(f"/admin/accounts/{IDENT}/password", headers=HEADERS)
+        unknown = client.get("/admin/accounts/not-pooled/password", headers=HEADERS)
+        assert missing.status_code == unknown.status_code == 404
+        assert missing.json() == unknown.json() == {"detail": "account password unavailable"}
+        assert missing.headers["cache-control"] == "no-store, private"
+        assert client.get("/admin/accounts", headers=HEADERS).json()["accounts"][0]["has_password"] is False
+
+
+def test_copy_account_password_auth_and_local_peer_checked_before_resolution(tmp_path, monkeypatch):
+    from zcode_gateway.accounts_dir_bridge import mint_and_register
+
+    cfg = config(tmp_path)
+    cfg.server.allow_remote_admin = True
+    mint_and_register(cfg.accounts.dir, "owner@example.test", jwt(), password="Dummy-Local-42!")
+    monkeypatch.setattr("zcode_gateway.api_admin.resolve_account_passwords",
+                        lambda *_: pytest.fail("unauthorized request read credential snapshots"))
+    with TestClient(create_app(cfg), client=("127.0.0.1", 50000)) as client:
+        for ident in (IDENT, "missing"):
+            for headers in ({}, {"Authorization": "Bearer wrong-admin"}):
+                response = client.get(f"/admin/accounts/{ident}/password", headers=headers)
+                assert response.status_code == 403
+                assert response.json() == {"detail": "invalid admin key"}
+    with TestClient(create_app(cfg), client=("203.0.113.9", 50000)) as remote:
+        for ident in (IDENT, "missing"):
+            response = remote.get(f"/admin/accounts/{ident}/password", headers=HEADERS)
+            assert response.status_code == 403
+            assert response.json() == {"detail": "account passwords are local-only"}
+            assert "Dummy-Local-42!" not in response.text
+        assert remote.get(f"/admin/accounts/{IDENT}/password").json() == {"detail": "invalid admin key"}
+
+
+def test_copy_account_password_cannot_match_shared_email_or_unpooled_owner(tmp_path):
+    from zcode_gateway.accounts_dir import write_snapshot
+    from zcode_gateway.accounts_dir_bridge import mint_and_register
+
+    cfg = config(tmp_path)
+    second = "bbb44433-1234-433c-874f-616aa15d6e02"
+    mint_and_register(cfg.accounts.dir, "shared@example.test", jwt(), password="Dummy-Owner-42!")
+    mint_and_register(cfg.accounts.dir, "shared@example.test", jwt(sub=second))
+    write_snapshot(Path(cfg.accounts.dir) / "label-only.txt", {
+        "email": "shared@example.test", "password": "Dummy-Label-42!",
+    })
+    # A saved owner without a pooled account must not become a disclosure API.
+    write_snapshot(Path(cfg.accounts.dir) / "unpooled.txt", {
+        "account_id": "not-pooled", "password": "Dummy-Unpooled-42!",
+    })
+    with TestClient(create_app(cfg), client=("127.0.0.1", 50000)) as client:
+        rows = client.get("/admin/accounts", headers=HEADERS).json()["accounts"]
+        assert {row["id"]: row["has_password"] for row in rows} == {IDENT: True, second: False}
+        assert client.get(f"/admin/accounts/{IDENT}/password", headers=HEADERS).json() == {"password": "Dummy-Owner-42!"}
+        for ident in (second, "not-pooled"):
+            assert client.get(f"/admin/accounts/{ident}/password", headers=HEADERS).status_code == 404
+
+
+@pytest.mark.parametrize("password", ["", "manual-invite", "UNKNOWN", "<password>", "dummy\tsecret"])
+def test_copy_account_password_placeholders_unavailable(tmp_path, password):
+    from zcode_gateway.accounts_dir import write_snapshot
+
+    cfg = config(tmp_path)
+    write_snapshot(Path(cfg.accounts.dir) / "owner.txt", {
+        "account_id": IDENT, "access_token": jwt(), "password": password,
+    })
+    with TestClient(create_app(cfg), client=("127.0.0.1", 50000)) as client:
+        assert client.get("/admin/accounts", headers=HEADERS).json()["accounts"][0]["has_password"] is False
+        response = client.get(f"/admin/accounts/{IDENT}/password", headers=HEADERS)
+        assert response.status_code == 404
+        assert response.json() == {"detail": "account password unavailable"}
+
+
+def test_copy_account_password_conflicting_snapshot_becomes_unavailable_on_click(tmp_path):
+    from zcode_gateway.accounts_dir import write_snapshot
+
+    cfg = config(tmp_path)
+    fields = {"account_id": IDENT, "access_token": jwt(), "password": "Dummy-Owner-42!"}
+    write_snapshot(Path(cfg.accounts.dir) / "owner.txt", fields)
+    with TestClient(create_app(cfg), client=("127.0.0.1", 50000)) as client:
+        assert client.get("/admin/accounts", headers=HEADERS).json()["accounts"][0]["has_password"] is True
+        write_snapshot(Path(cfg.accounts.dir) / "conflicting.txt", {**fields, "password": "Dummy-Other-42!"})
+        response = client.get(f"/admin/accounts/{IDENT}/password", headers=HEADERS)
+        assert response.status_code == 404
+        assert "Dummy-" not in response.text
+        assert client.get("/admin/accounts", headers=HEADERS).json()["accounts"][0]["has_password"] is False

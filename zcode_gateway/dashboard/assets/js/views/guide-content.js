@@ -23,6 +23,7 @@ export const GUIDE = [
       "To share one account, click its Copy account for sharing action and confirm the warning. Your friend pastes the copied text into Accounts > Import account > Validate and import. A raw Zcode CLI JWT is also accepted; its email label is optional.",
       "The destination validates the credential with Zcode before saving. The same account ID updates the existing entry. An Imported badge persists across restarts.",
       "The export includes the current access token and account labels/device metadata, not gateway admin keys, mail secrets, other accounts, or a renewal grant. It is plain text: anyone holding it can use the account. Both installations share quota, provider restrictions, and concurrent usage; sharing does not duplicate entitlement.",
+      "Copy account password is a separate key-icon action, available from the gateway computer when a password is saved for that account. New generated accounts retain it in their private account snapshot. Imported accounts and older snapshots without a saved password show the action as unavailable; a token cannot recover a missing password. Passwords are not included in account sharing exports or displayed in the list.",
     ] },
     { title: "Quota refresh is not token renewal", tags: "expiry long-lived revoked refresh JWT authentication", steps: [
       "The dashboard regularly refreshes plans, quotas and status. This does not issue a new access token. No declared expiry means the JWT has no expiry timestamp, not that it is permanent.",

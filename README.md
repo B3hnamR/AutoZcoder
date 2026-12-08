@@ -309,6 +309,16 @@ beside its script.
 - Authenticated client/admin routes, per-install keys, redacted captures (off by default).
 - One-click Cloudflare worker deploy with automatic Node.js install.
 
+### Copy a saved account password
+
+Accounts has a separate key-icon **Copy account password** action next to account
+sharing. It copies only the saved password, without displaying it. It requires
+admin access from the gateway computer, and is disabled when no password is
+available. New generated accounts retain the password in their private account
+snapshot. Imports and older snapshots without passwords remain unavailable;
+the gateway does not guess passwords or match signup records by email alone.
+Passwords are excluded from account lists and sharing exports.
+
 ### Bundled IP sources (generator)
 
 Besides the proxy pool, pinned proxy and direct connection, the generator can

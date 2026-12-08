@@ -18,6 +18,8 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from .deps import admin_key, get_state
+from .accounts_dir import resolve_account_passwords
+from .peer import peer_is_local
 from .pool import Account, load_accounts
 from .tokens import _parse_expiry, persist_pool_snapshot
 
@@ -51,7 +53,8 @@ async def pool_state(request: Request, key: str = Depends(admin_key)) -> dict:
 async def list_accounts(request: Request, key: str = Depends(admin_key)) -> dict:
     state = get_state(request)
     accounts = await state.pool.all()
-    result = {"accounts": [a.to_public() for a in accounts]}
+    passwords = await asyncio.to_thread(resolve_account_passwords, state.cfg.accounts.dir, accounts)
+    result = {"accounts": [{**a.to_public(), "has_password": a.id in passwords} for a in accounts]}
     registry = getattr(state, "registry", None)
     if registry is not None:
         result["models"] = [entry["id"] for entry in registry.catalogue() if "alias_of" not in entry]
@@ -329,6 +332,22 @@ async def current_account_token(request: Request, account_id: str,
 
 
 _EXPORT_HEADERS = {"Cache-Control": "no-store, private", "Pragma": "no-cache"}
+
+
+@router.get("/accounts/{account_id}/password")
+async def current_account_password(request: Request, account_id: str,
+                                   key: str = Depends(admin_key)) -> JSONResponse:
+    """Re-read a saved password only for an authenticated same-machine click."""
+    if not peer_is_local(request):
+        raise HTTPException(403, "account passwords are local-only", headers=_EXPORT_HEADERS)
+    state = get_state(request)
+    account = await state.pool.find(account_id)
+    passwords = (await asyncio.to_thread(resolve_account_passwords, state.cfg.accounts.dir, [account])
+                 if account is not None else {})
+    password = passwords.get(account_id)
+    if password is None:
+        raise HTTPException(404, "account password unavailable", headers=_EXPORT_HEADERS)
+    return JSONResponse({"password": password}, headers=_EXPORT_HEADERS)
 
 
 def _account_export(account: Account) -> dict:

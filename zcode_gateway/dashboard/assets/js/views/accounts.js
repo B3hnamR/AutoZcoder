@@ -6,7 +6,7 @@ import { toast, confirmDialog } from "../core/toast.js";
 import { card, table, toolbar, searchBox, button, stateBadge, badge, metric } from "../core/ui.js";
 import { num, duration, dateTime, relative, parseTime } from "../core/format.js";
 import { can, gate } from "../core/caps.js";
-import { importJwt, copyAccountForSharing, copyAllAccountsForSharing } from "./accounts-jwt.js";
+import { importJwt, copyAccountForSharing, copyAllAccountsForSharing, copyAccountPassword } from "./accounts-jwt.js";
 import { aggregateModelQuotas } from "./model-quota.js";
 
 let query = "";
@@ -393,6 +393,8 @@ function render(root, accounts, pool, reload, signal, actions, campaign = {}, mo
       errorCell(a),
       el("div", { class: "account-actions" }, [
         button({ icon: "copy", title: "Copy account for sharing", onClick: () => copyAccountForSharing(a.id) }),
+        button({ icon: "key", title: a.has_password ? "Copy account password" : "No saved password for this account",
+          disabled: !a.has_password, onClick: () => copyAccountPassword(a.id) }),
         button({ icon: "refresh", title: "Reload token", onClick: () => accountAction("refresh", a.id, reload) }),
         button({ icon: "chart", title: "Check quotas", onClick: () => accountAction("balance", a.id, reload) }),
         button({ icon: "bolt", title: claimTitle("proxy"), disabled: !campaignOpen,

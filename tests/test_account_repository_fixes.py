@@ -257,3 +257,106 @@ def test_save_requires_verified_single_line_owner(tmp_path, ident):
     with pytest.raises(ValueError):
         accounts_dir.save_account_snapshot(tmp_path, {"account_id": ident, "access_token": "offline"})
     assert not list(tmp_path.iterdir())
+
+
+def test_generated_password_is_snapshot_only_and_survives_merges_and_refresh(tmp_path):
+    from zcode_gateway.tokens import TokenManager
+
+    secret = "Dummy-Generated-Secret-42!"
+    account = accounts_dir_bridge.mint_and_register(
+        tmp_path, "same@example.test", jwt("owner"), password=secret)
+    path = tmp_path / account.notes["file"]
+    assert accounts_dir.parse_snapshot(path)["password"] == secret
+    assert "password" not in account.notes
+    assert secret not in json.dumps(account.to_public())
+    again = accounts_dir_bridge.mint_and_register(tmp_path, "new@example.test", jwt("owner", 2))
+    assert again.notes["file"] == path.name
+    TokenManager._persist_refreshed(path, {"access_token": jwt("owner", 3)}, jwt("owner", 2))
+    loaded, = accounts_dir.load_from_accounts_dir(tmp_path)
+    assert "password" not in loaded.notes
+    assert accounts_dir.resolve_account_passwords(tmp_path, [loaded]) == {"owner": secret}
+    cfg = SimpleNamespace(accounts=SimpleNamespace(pool_file=str(tmp_path / "pool.json")))
+    token_utils.persist_pool_snapshot(cfg, [loaded])
+    assert secret not in (tmp_path / "pool.json").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("password", [None, "", "  ", "manual-invite", "MANUAL-INVITE", "unknown", "<password>"])
+def test_missing_and_placeholder_passwords_do_not_break_registration(tmp_path, password):
+    account = accounts_dir_bridge.mint_and_register(
+        tmp_path, "owner@example.test", jwt("owner"), password=password)
+    assert "password" not in accounts_dir.parse_snapshot(tmp_path / account.notes["file"])
+    assert accounts_dir.resolve_account_passwords(tmp_path, [account]) == {}
+    accounts_dir.save_account_snapshot(tmp_path, {"account_id": "owner", "password": "Dummy-Saved-42!"})
+    accounts_dir_bridge.mint_and_register(tmp_path, "owner@example.test", jwt("owner", 2), password=password)
+    assert accounts_dir.resolve_account_passwords(tmp_path, [account]) == {"owner": "Dummy-Saved-42!"}
+
+
+@pytest.mark.parametrize("password", ["dummy\naccount_id:other", "dummy\rsecret", "dummy\tsecret", "dummy\x00secret", 42])
+def test_generated_password_rejects_control_character_injection(tmp_path, password):
+    with pytest.raises(ValueError):
+        accounts_dir_bridge.mint_and_register(tmp_path, "owner@example.test", jwt("owner"), password=password)
+    assert not list(tmp_path.iterdir())
+
+
+def test_password_resolution_uses_pooled_owner_not_email_filename_or_notes(tmp_path, monkeypatch):
+    first = Account("one", email="shared@example.test", notes={"file": "two.txt", "password": "never-from-notes"})
+    second = Account("two", email=first.email)
+    snapshots = {
+        "two.txt": {"account_id": "one", "password": "Dummy-One-42!"},
+        "one.txt": {"zcode_user_id": "two", "password": "Dummy-Two-42!"},
+        "shared@example.test.txt": {"email": first.email, "password": "never-without-owner"},
+        "not-pooled.txt": {"account_id": "absent", "password": "never-unpooled"},
+    }
+    for name, fields in snapshots.items():
+        accounts_dir.write_snapshot(tmp_path / name, fields)
+    parsed = []
+    original = accounts_dir.parse_snapshot
+
+    def record(path):
+        parsed.append(path.name)
+        return original(path)
+
+    monkeypatch.setattr(accounts_dir, "parse_snapshot", record)
+    assert accounts_dir.resolve_account_passwords(tmp_path, [first, second]) == {
+        "one": "Dummy-One-42!", "two": "Dummy-Two-42!",
+    }
+    assert sorted(parsed) == sorted(snapshots)
+    assert accounts_dir.resolve_account_passwords(tmp_path / "missing", [first]) == {}
+    assert accounts_dir.resolve_account_passwords(tmp_path, []) == {}
+
+
+def test_password_resolution_rejects_ambiguous_duplicate_and_conflicting_owners(tmp_path):
+    account = Account("owner")
+    for name in ("first.txt", "second.txt"):
+        accounts_dir.write_snapshot(tmp_path / name, {"account_id": account.id, "password": "Dummy-One-42!"})
+    assert accounts_dir.resolve_account_passwords(tmp_path, [account]) == {account.id: "Dummy-One-42!"}
+    accounts_dir.write_snapshot(tmp_path / "second.txt", {"account_id": account.id, "password": "Dummy-Two-42!"})
+    assert accounts_dir.resolve_account_passwords(tmp_path, [account]) == {}
+    accounts_dir.write_snapshot(tmp_path / "second.txt", {
+        "account_id": account.id, "zcode_user_id": "other", "password": "Dummy-One-42!",
+    })
+    assert accounts_dir.resolve_account_passwords(tmp_path, [account]) == {}
+    (tmp_path / "second.txt").unlink()
+    (tmp_path / "first.txt").write_text(
+        "account_id: owner\npassword: Dummy-One-42!\npassword: Dummy-Two-42!\npassword: Dummy-One-42!\n",
+        encoding="utf-8")
+    assert accounts_dir.resolve_account_passwords(tmp_path, [account]) == {}
+
+
+def test_password_resolution_never_follows_snapshot_symlink(tmp_path):
+    folder = tmp_path / "accounts"
+    folder.mkdir()
+    target = tmp_path / "outside.txt"
+    accounts_dir.write_snapshot(target, {"account_id": "owner", "password": "Dummy-Outside-42!"})
+    try:
+        (folder / "owner.txt").symlink_to(target)
+    except OSError:
+        pytest.skip("symlink creation unavailable")
+    assert accounts_dir.resolve_account_passwords(folder, [Account("owner")]) == {}
+
+
+@pytest.mark.parametrize("owner_field", ["account_id", "zcode_user_id"])
+def test_password_resolution_rejects_repeated_conflicting_owner_fields(tmp_path, owner_field):
+    (tmp_path / "ambiguous.txt").write_text(
+        f"{owner_field}: other\npassword: Dummy-Other-42!\n{owner_field}: owner\n", encoding="utf-8")
+    assert accounts_dir.resolve_account_passwords(tmp_path, [Account("owner")]) == {}

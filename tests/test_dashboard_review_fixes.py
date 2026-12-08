@@ -99,6 +99,52 @@ def mount(page, name):
     page.evaluate("name => mountView(name)", name)
 
 
+
+@pytest.mark.parametrize('width', [375, 1280])
+@pytest.mark.parametrize('clipboard', ['secure', 'fallback', 'failed', 'api_error'])
+def test_accounts_copy_saved_password_only_on_click(dashboard, width, clipboard):
+    page, overrides, defaults, calls = dashboard
+    page.set_viewport_size({'width': width, 'height': 844})
+    defaults['/admin/accounts'] = {'accounts': [
+        {'id': 'saved account', 'email': 'saved@example.test', 'state': 'ready', 'has_password': True},
+        {'id': 'missing', 'email': 'missing@example.test', 'state': 'ready', 'has_password': False},
+    ]}
+    path = '/admin/accounts/saved%20account/password'
+    secret = 'dummy-copy-password-42'
+    defaults[path] = {'password': secret}
+    if clipboard == 'api_error':
+        overrides[path] = lambda route: route.fulfill(status=404, json={'detail': secret})
+    if clipboard == 'secure':
+        page.evaluate("""() => {
+            Object.defineProperty(window, 'isSecureContext', {value: true});
+            Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => { window.copiedPassword = text; }}});
+        }""")
+    else:
+        page.evaluate("""failed => {
+            document.execCommand = command => {
+                if (failed) return false;
+                window.copiedPassword = document.activeElement.value;
+                return command === 'copy';
+            };
+        }""", clipboard == 'failed')
+    mount(page, 'accounts')
+    assert page.get_by_role('button', name='No saved password for this account', exact=True).is_disabled()
+    assert not any(c[1].endswith('/password') for c in calls)
+    page.get_by_role('button', name='Copy account password', exact=True).click()
+    if clipboard == 'api_error':
+        page.get_by_text('Could not copy password. A saved password and access from the gateway computer are required.', exact=True).wait_for()
+    elif clipboard == 'failed':
+        page.get_by_text('Clipboard unavailable; password was not copied.', exact=True).wait_for()
+    else:
+        page.get_by_text('Password copied.', exact=True).wait_for()
+        assert page.evaluate('window.copiedPassword') == secret
+    assert [c[:2] for c in calls if c[1].endswith('/password')] == [('GET', path)]
+    assert secret not in page.locator('body').inner_text()
+    assert page.locator('textarea').count() == 0
+    assert page.evaluate("Object.values(localStorage).every(value => !value.includes('dummy-copy-password-42'))")
+    assert page.evaluate("Object.values(sessionStorage).every(value => !value.includes('dummy-copy-password-42'))")
+
+
 def test_shell_activity_survives_navigation_and_clears_after_completion(dashboard):
     page, _, defaults, _ = dashboard
     path = "/admin/dash/activity"

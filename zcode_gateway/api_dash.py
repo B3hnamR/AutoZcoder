@@ -1361,7 +1361,7 @@ def _generator_for_state(state):
                 account = mint_and_register(
                     state.cfg.accounts.dir, email, zjwt,
                     state.cfg.upstream.fingerprint.device_mid,
-                    plan=chosen_plan)
+                    plan=chosen_plan, password=info.get("password"))
                 if account:
                     log.info("generator: %s joined the pool (plan=%s)", email, chosen_plan)
                     fut = asyncio.run_coroutine_threadsafe(
