@@ -179,9 +179,22 @@ def test_gui_main_uses_child_connection_for_all_urls(monkeypatch, tmp_path, alre
     monkeypatch.setattr(gui_main.threading, "Thread", lambda **kwargs: SimpleNamespace(start=lambda: None))
     monkeypatch.setattr(gui_main, "_shutdown_generator", lambda: calls.append(("shutdown",)))
     monkeypatch.setattr(gui_main.os, "_exit", lambda code: calls.append(("exit", code)))
+
+    class BeforeShow:
+        def __iadd__(self, callback):
+            self.fire = callback
+            return self
+
+    window = SimpleNamespace(events=SimpleNamespace(before_show=BeforeShow()))
+
+    def create_window(title, url, **kwargs):
+        calls.append(("window", url))
+        return window
+
+    monkeypatch.setattr(gui_main, "_observe_webview2", lambda window, desktop, startup, url: startup.finish("ready"))
     monkeypatch.setitem(sys.modules, "webview", SimpleNamespace(
-        create_window=lambda title, url, **kwargs: calls.append(("window", url)),
-        start=lambda **kwargs: None))
+        create_window=create_window,
+        start=lambda **kwargs: window.events.before_show.fire() if sys.platform == "win32" else None))
     gui_main.main()
     assert gui_main._last_gateway_origin == origin
     assert gui_main._last_gateway_context is context
