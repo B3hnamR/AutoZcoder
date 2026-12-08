@@ -140,7 +140,7 @@ class ServerConfig(BaseModel):
             if tls and parsed.scheme != "https":
                 raise ValueError("server.child_origin must use HTTPS with the TLS listener")
             return self.child_origin.rstrip("/"), self.tls_cert if parsed.scheme == "https" else ""
-        host = self.host if self.host not in ("0.0.0.0", "::") else "127.0.0.1"
+        host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(self.host, self.host)
         if tls:
             names = self._certificate_hosts()
             if host not in names:
