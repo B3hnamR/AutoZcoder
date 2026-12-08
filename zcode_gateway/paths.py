@@ -150,15 +150,27 @@ def bootstrap_config() -> Path:
 # wrong when the exe later runs elevated / as another session.)
 ZCODE_PROVIDERS: Path | None = None
 ZCODE_GLOBAL: Path | None = None
+DEFAULT_ZCODE_PROVIDERS = "~/.zcode/v2/credentials.json"
+
+
+def zcode_data_dir() -> Path:
+    """Locate the desktop data tree using the bridge's environment precedence."""
+    home = os.environ.get("ZCODE_HOME", "").strip()
+    if home:
+        return Path(home).expanduser().absolute()
+    base = os.environ.get("ZCODE_DATA_BASE_DIR", "").strip()
+    if base:
+        return Path(base).expanduser().absolute() / ".zcode"
+    return Path.home() / ".zcode"
 
 
 def _zcode_global() -> Path:
     if ZCODE_GLOBAL is not None:
         return ZCODE_GLOBAL
-    return Path(os.path.expanduser("~/.zcode/data/globalState.json"))
+    return zcode_data_dir() / "data" / "globalState.json"
 
 
 def _zcode_providers() -> Path:
     if ZCODE_PROVIDERS is not None:
         return ZCODE_PROVIDERS
-    return Path(os.path.expanduser("~/.zcode/v2/credentials.json"))
+    return zcode_data_dir() / "v2" / "credentials.json"

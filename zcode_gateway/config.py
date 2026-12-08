@@ -13,6 +13,7 @@ from typing import Any, ClassVar, get_origin
 
 import yaml
 from pydantic import BaseModel, Field, ValidationError, model_validator
+from .paths import DEFAULT_ZCODE_PROVIDERS, _zcode_providers
 from .registry import DEFAULT_ANTHROPIC_MODEL, DEFAULT_OPENAI_MODEL, Registry, is_retired_model
 from .zcode_device import default_device_mid
 
@@ -282,7 +283,7 @@ class PoolConfig(BaseModel):
 
 class AccountsConfig(BaseModel):
     source: str = "accounts_dir"          # providers_json | pool_file | accounts_dir
-    providers_json: str = "~/.zcode/v2/credentials.json"
+    providers_json: str = DEFAULT_ZCODE_PROVIDERS
     pool_file: str = "./pool.json"
     dir: str = "./accounts"
 
@@ -460,7 +461,10 @@ class Config(BaseModel):
                 return expanded
             return str((base / path).resolve())
 
-        self.accounts.providers_json = fix(self.accounts.providers_json)
+        providers = self.accounts.providers_json
+        if providers == DEFAULT_ZCODE_PROVIDERS:
+            providers = str(_zcode_providers())
+        self.accounts.providers_json = fix(providers)
         self.accounts.dir = fix(self.accounts.dir)
         self.accounts.pool_file = fix(self.accounts.pool_file)
         self.logging.capture_dir = fix(self.logging.capture_dir)

@@ -25,7 +25,7 @@ pool:
   blocked_model_cooldown_seconds: 900
 accounts:
   source: accounts_dir
-  providers_json: "~/.zcode/v2/credentials.json"
+  providers_json: "~/.zcode/v2/credentials.json"  # default follows ZCODE_HOME, then ZCODE_DATA_BASE_DIR/.zcode
   dir: ./accounts
   pool_file: ./pool.json
 models:
