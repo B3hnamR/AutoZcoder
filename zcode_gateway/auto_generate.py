@@ -44,7 +44,7 @@ _CATEGORIES = {
     "finish_signup_failed", "browser_failed", "mail_timeout",
     "email_domain_blocked",
 }
-_PAUSE_CATEGORIES = {"pool_empty", "proxy_unavailable", "mail_error", "mail_timeout", "rate_limited", "registration_error", "finish_signup_failed", "email_domain_blocked"}
+_PAUSE_CATEGORIES = {"pool_empty", "proxy_unavailable", "mail_error", "mail_timeout", "rate_limited", "registration_error", "email_domain_blocked"}
 _REASONS = {
     "", "preflight", "user_paused", "user_stopped", "process_restart",
     "invalid_saved_config", "invalid_saved_progress", "persistence_error",
@@ -583,7 +583,7 @@ class AutoGenerateController:
                      self._counts["completed_attempts"], self._counts["failed"]),
                     "info" if category == "qualified" else "warn", worker)
         diagnostics = {
-            "finish_signup_failed": "Captcha/email may have passed, but the provider rejected final signup. No plan was verified; account recovery details were saved privately.",
+            "finish_signup_failed": "Final signup did not return a usable account token. No plan was verified; account recovery details were saved privately.",
             "captcha_failed": "The captcha stage did not complete. No plan check was reached.",
             "browser_failed": "Browser launch or page interaction failed. Inspect the worker card for the stage.",
             "mail_timeout": "Verification email did not arrive within the worker wait window.",
