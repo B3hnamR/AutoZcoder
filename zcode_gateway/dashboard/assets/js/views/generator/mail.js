@@ -198,8 +198,17 @@ export function createMailCard() {
     const added = parseDomains(fields.domains.value);
     const account = fields.account.value.trim();
     const creds = credentialBody();
+    domainError.textContent = "";
+    emailError.textContent = "";
+    setupError.textContent = "";
+    if (added.some(d => !DOMAIN_RE.test(d))) {
+      domainError.textContent = "Enter domain names without URLs or email addresses.";
+      fields.domains.focus();
+      return;
+    }
     if (state.auth === "global" && creds.cf_global_key && !creds.cf_email) {
-      toast("Enter the email of the Cloudflare account that owns the Global API key", "warn");
+      emailError.textContent = "Enter the Cloudflare account email that owns this Global API key.";
+      fields.cfEmail.focus();
       return;
     }
 
@@ -215,9 +224,10 @@ export function createMailCard() {
 
     try {
       const current = await api.get("/admin/dash/generator/mail");
-      if (!added.length && !current.domains?.length) throw new Error("Enter at least one Cloudflare domain.");
-      if (added.some(d => !DOMAIN_RE.test(d))) {
-        throw new Error("Enter domain names without URLs or email addresses.");
+      if (!added.length && !current.domains?.length) {
+        domainError.textContent = "Enter at least one Cloudflare domain.";
+        fields.domains.focus();
+        return;
       }
       if (added.length || !current.domains?.includes(current.active)) {
         await api.post("/admin/dash/generator/mail", {
@@ -237,12 +247,12 @@ export function createMailCard() {
         clearCredentialFields(creds);
         state.message = r.ready ? "" : "Worker deployed; email setup still needs attention.";
       } else {
-        state.message = r.error || "Setup did not finish.";
-        toast(state.message, "err", 8000);
+        state.message = "";
+        setupError.textContent = r.error || "Setup did not finish.";
       }
     } catch (e) {
-      state.message = e.message;
-      toast("Setup: " + e.message, "err", 8000);
+      state.message = "";
+      setupError.textContent = "Could not set up email. " + e.message;
     } finally {
       state.deploying = false;
       await refresh();
@@ -420,6 +430,13 @@ export function createMailCard() {
     inboxSecret: el("input", { class: "input", id: "mail-inbox-secret", type: "password", autocomplete: "off" }),
   };
   const domainWarning = el("p", { class: "mail-domain-warning text-sm text-warn", id: "mail-domain-warning", role: "status" });
+  const domainError = el("p", { class: "field__error", id: "mail-domain-error", role: "alert" });
+  const emailError = el("p", { class: "field__error", id: "mail-cf-email-error", role: "alert" });
+  const setupError = el("p", { class: "field__error", role: "alert" });
+  fields.domains.setAttribute("aria-describedby", "mail-domain-help mail-domain-warning mail-domain-error");
+  fields.cfEmail.setAttribute("aria-describedby", "mail-cf-email-error");
+  fields.domains.addEventListener("input", () => { domainError.textContent = ""; });
+  fields.cfEmail.addEventListener("input", () => { emailError.textContent = ""; });
   function updateDomainWarning() {
     const next = parseDomains(fields.domains.value).some(d => IR_TLD_RE.test(d)) ? IR_WARNING : "";
     if (domainWarning.textContent !== next) domainWarning.textContent = next;
@@ -442,6 +459,7 @@ export function createMailCard() {
     el("div", { class: "field" }, [
       el("label", { class: "field__label", for: "mail-cf-email", text: "Cloudflare account email" }),
       fields.cfEmail,
+      emailError,
       el("p", { class: "field__help", text: "Only used to sign in to Cloudflare, not for Z.ai signups." }),
     ]),
     el("div", { class: "field" }, [
@@ -612,14 +630,14 @@ export function createMailCard() {
           el("label", { class: "mail-section-title", for: "mail-new-domain", text: "Add signup domains" }),
           el("p", { class: "field__help", id: "mail-domain-help", text:
             "Enter domains managed in Cloudflare, not full email addresses. Separate them with commas or new lines. Z.ai does not accept .ir domains for signups." }),
-          fields.domains, domainWarning,
+          fields.domains, domainWarning, domainError,
         ]),
         credentials,
         el("div", { class: "row mail-actions" }, [
           deployBtn,
           el("span", { class: "field__help", text: "First setup takes 1–2 minutes. Retries reuse the saved worker." }),
         ]),
-        messageLine,
+        setupError, messageLine,
         logBox,
       ]),
       el("details", { class: "help-details", open: state.advancedOpen,

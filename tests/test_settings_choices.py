@@ -40,6 +40,47 @@ def test_settings_endpoint_ships_the_dropdown_choices(tmp_path, monkeypatch):
     assert "enabled" in s["effective"]["update"]                 # update.* shows its real value
 
 
+def test_doctor_reports_runtime_and_individual_packages(tmp_path, monkeypatch):
+    from zcode_gateway.generator import EnvSetup, GEN_DEPS
+
+    cfg, _, app = _client(tmp_path, monkeypatch)
+    app.state.desktop_webview = {"status": "error", "message": "WebView2 could not initialize."}
+    monkeypatch.setattr(EnvSetup, "_find_python", lambda self: "private/python.exe")
+    monkeypatch.setattr(EnvSetup, "_missing_deps", lambda self, py: ["socks"])
+    monkeypatch.setattr(EnvSetup, "_chromium_ok", lambda self, py: True)
+    monkeypatch.setattr(EnvSetup, "_chromium_launches", lambda self, py: False)
+    monkeypatch.setattr(EnvSetup, "start_install", lambda self: (_ for _ in ()).throw(AssertionError("read-only")))
+    h = {"Authorization": f"Bearer {cfg.server.admin_key}"}
+    with TestClient(app) as client:
+        assert client.get("/admin/dash/doctor").status_code in (401, 403)
+        response = client.get("/admin/dash/doctor", headers=h)
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert report["repairable"]
+    items = {item["label"]: item for section in report["sections"] for item in section["items"]}
+    assert items["Microsoft Edge WebView2 Runtime"]["action"] == "webview"
+    assert items["Playwright Chromium"]["status"] == "error"
+    assert len(report["sections"][2]["items"]) == len(GEN_DEPS)
+    assert items["PySocks"]["status"] == "missing"
+    assert items["playwright"]["status"] == "ready"
+    assert "private/python.exe" not in response.text
+
+
+def test_activity_warns_only_when_pending_routes_block_signups(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from zcode_gateway import api_dash
+
+    cfg, _, app = _client(tmp_path, monkeypatch)
+    mail = {"routing_pending": ["pending.example"], "routing_in_use_done": True}
+    state = SimpleNamespace(generator=SimpleNamespace(mail_config=lambda: mail))
+    monkeypatch.setattr(api_dash, "get_state", lambda request: state)
+    headers = {"Authorization": f"Bearer {cfg.server.admin_key}"}
+    with TestClient(app) as client:
+        assert "routing" not in client.get("/admin/dash/activity", headers=headers).json()["attention"]
+        mail["routing_in_use_done"] = False
+        assert "routing" in client.get("/admin/dash/activity", headers=headers).json()["attention"]
+
+
 def test_saving_strategy_updates_live_accounts_pool_without_restart(tmp_path, monkeypatch):
     cfg, conf, app = _client(tmp_path, monkeypatch)
     h = {"Authorization": f"Bearer {cfg.server.admin_key}"}

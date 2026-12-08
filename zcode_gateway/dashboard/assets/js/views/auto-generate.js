@@ -406,7 +406,7 @@ export function createAutoGenerate({ signal } = {}) {
     ])));
     const workers = data.workers || [];
     workerEmpty.hidden = !!workers.length;
-    clearWorkers.disabled = !workers.some((w) => w.state === "exited");
+    clearWorkers.disabled = !workers.some((w) => ["exited", "failed", "killed"].includes(w.state));
     fill(workerBox, workers.map((w) => workerCard(w, stopWorker, removeWorker, workerDetail)));
     const lines = (status.events || []).map(event => {
       const stamp = new Date(event.ts * 1000).toLocaleTimeString();

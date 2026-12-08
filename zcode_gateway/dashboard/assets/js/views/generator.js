@@ -4,7 +4,7 @@ import { el, fill, copyText } from "../core/dom.js";
 import { api } from "../core/api.js";
 import { toast, confirmDialog } from "../core/toast.js";
 import { card, button, badge, metric } from "../core/ui.js";
-import { locateCard, openEnvSetup, ensureEnvironment } from "./generator/setup.js";
+import { locateCard } from "./generator/setup.js";
 import { can, isHeadless, platform } from "../core/caps.js";
 import { createClaimBatch } from "./claim-batch.js";
 
@@ -395,7 +395,20 @@ export async function mount({ root, signal }) {
     }
   }
 
+  let starting = false;
+  const startButton = button({ label: "Start manual signup", icon: "bolt", variant: "primary", size: "md", onClick: start });
+
   async function start() {
+    if (starting) return;
+    starting = startButton.disabled = true;
+    try {
+      await startOnce();
+    } finally {
+      starting = startButton.disabled = false;
+    }
+  }
+
+  async function startOnce() {
     const email = await api.get("/admin/dash/generator/mail", { signal }).catch(() => null);
     if (signal.aborted || destroyed) return;
     if (!email?.ready) {
@@ -404,10 +417,18 @@ export async function mount({ root, signal }) {
       if (email) location.hash = "#/generator/mail";
       return;
     }
-    if (!(await ensureEnvironment())) return;
+    const environment = await api.get("/admin/dash/setup/check", { signal }).catch(() => null);
+    if (signal.aborted || destroyed) return;
+    if (!environment?.all_ok) {
+      toast(environment ? "Check and repair the generator tools in Doctor before starting."
+        : "Could not check the generator tools. Use Check again in Doctor.", "warn");
+      location.hash = "#/doctor";
+      return;
+    }
     const count = parseInt(controls.count.value, 10) || 1;
     try {
       await persistOptions();
+      if (signal.aborted || destroyed) return;
       const r = await api.post("/admin/dash/generator/start", { count });
       if (r?.error) { toast(r.error, "err"); return; }
       const started = r.started.length;
@@ -513,9 +534,8 @@ export async function mount({ root, signal }) {
 
   function buildShell() {
     const actions = el("div", { class: "row manual-signup-controls" }, [
-      button({ label: "Start manual signup", icon: "bolt", variant: "primary", size: "md", onClick: start }),
+      startButton,
       button({ label: "Stop all", onClick: stopAll }),
-      button({ label: "Environment setup", icon: "settings", onClick: () => openEnvSetup() }),
       el("span", { class: "manual-signup-status" }, [savedNote, saveFeedback]),
     ]);
 

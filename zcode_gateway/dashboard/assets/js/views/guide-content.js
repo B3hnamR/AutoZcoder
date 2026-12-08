@@ -43,7 +43,7 @@ export const GUIDE = [
   ] },
   { id: "generator", title: "Generator and AI setup", desc: "Prepare the browser, inbox, and judge before starting workers.", route: "generator", items: [
     { title: "Prepare the environment", tags: "python Chromium Playwright packages locate permission Xvfb", steps: [
-      "If asked, locate the ZCODEAUTO folder containing the generator scripts. Environment setup checks Python, required packages and the Playwright Chromium download. The Linux installer provisions these automatically; source installs may require setup.",
+      "If asked, locate the ZCODEAUTO folder containing the generator scripts. Open Doctor to check Python, required packages and Playwright Chromium. The Linux installer provisions these automatically; source installs may require setup.",
       "Use one browser for the first test. Increase only after a full run works; extra workers consume memory, CPU, inbox capacity and AI quota. A successful installer or blank-browser check does not prove provider signup will succeed.",
       "Worker stages include signup, verification email, CLI/device authorization, account registration, and optional plan claiming. Read the latest worker lines to locate the actual failed stage before changing settings.",
     ] },
@@ -63,7 +63,7 @@ export const GUIDE = [
     { title: "Browser display", tags: "headless visible desktop virtual WSLg Xvfb F001", steps: [
       "Automatic uses an existing desktop display or starts Xvfb if none exists. Virtual display (background) explicitly selects a private Xvfb screen on Linux. Desktop window requires a reachable DISPLAY.",
       "Linux background uses headed Chromium on a private Xvfb screen. Windows background uses genuine Chromium headless, with no visible browser; provider device checks may reject it. Choose Desktop window explicitly for compatibility/debugging. Auto Generate defaults to background; it never silently opens a visible fallback. Display changes affect new workers only.",
-      "Xvfb missing, browser executable missing, missing shared libraries, or permission errors are environment problems. Run Environment setup or repair the Linux dependencies before retrying; switching AI models does not fix a browser that cannot launch.",
+      "Xvfb missing, browser executable missing, missing shared libraries, or permission errors are environment problems. Check Doctor or repair the Linux dependencies before retrying; switching AI models does not fix a browser that cannot launch.",
     ] },
     { title: "IP source, retries, and job controls", tags: "direct pinned proxy pool country SOCKS stop kill claim", steps: [
       "My network uses the host's current route, including any system VPN/TUN. Proxy pool uses verified candidates; proxy type/country only constrain pool selection. Pinned proxy uses the explicit proxy you enter.",
@@ -247,7 +247,7 @@ export const ERRORS = [
     "F001 can involve device/browser verification; the pipeline uses headed Chromium, including on Xvfb. Native headless substitution, more retries or changing the judge does not guarantee success. Stop repeated attempts if the prerequisite inbox/network stage is broken.",
   ] },
   { title: "Generator not found / Python missing / Chromium executable missing", tags: "environment packages Playwright install locate permission", route: "generator", steps: [
-    "Locate the scripts, run Environment setup, and inspect its full output. Confirm the configured Python and browser directory belong to this installation and are readable/executable by the service user.",
+    "Locate the scripts, then open Doctor to check or repair the generator tools. Confirm the configured Python and browser directory belong to this installation and are readable/executable by the service user.",
     "On Linux, also check shared libraries, available disk space and Xvfb. Do not copy Windows .exe helpers to Linux; the installer bundles a native helper for the server architecture.",
   ] },
   { title: "Manual interaction requires DISPLAY / Xvfb missing", tags: "desktop virtual headless VPS browser window", route: "generator", steps: [

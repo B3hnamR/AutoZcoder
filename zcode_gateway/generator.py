@@ -493,7 +493,7 @@ class EnvSetup:
                 return False          # Store alias: opens the Store, exit 9009
             r = subprocess.run(
                 [str(p), "-c",
-                 "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)"],
+                 f"import sys; sys.exit(0 if (3, 9) <= sys.version_info[:2] <= {GEN_PYTHON_MAX!r} else 1)"],
                 capture_output=True, timeout=20, env=external_process_env(), **_child_kwargs())
             return r.returncode == 0
         except Exception:
@@ -535,11 +535,11 @@ class EnvSetup:
         if launcher:
             try:
                 r = subprocess.run(
-                    [launcher, "-3", "-c",
-                     "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)"],
+                    [launcher, "-3", "-c", "import sys; print(sys.executable)"],
                     capture_output=True, timeout=20, **_child_kwargs())
-                if r.returncode == 0:
-                    return launcher            # callers use `py -3` form
+                executable = (r.stdout or "").strip()
+                if r.returncode == 0 and self._python_real(executable):
+                    return executable
             except Exception:
                 pass
         return ""
@@ -687,6 +687,19 @@ class EnvSetup:
         except Exception:
             return False
 
+    def _chromium_launches(self, py: str) -> bool:
+        """Doctor smoke test: launch locally without navigating off-machine."""
+        script = ("from playwright.sync_api import sync_playwright\n"
+                  "with sync_playwright() as p:\n"
+                  "    browser = p.chromium.launch(headless=True, timeout=15000)\n"
+                  "    browser.close()")
+        try:
+            result = subprocess.run([py, "-c", script], capture_output=True,
+                                    timeout=25, env=external_process_env(), **_child_kwargs())
+            return result.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
     def _pip_install(self, py: str, pkgs: list[str]) -> bool:
         """Install the missing pip packages. ddddocr carries the tightest
         dependency pins (numpy/onnxruntime), so it goes LAST, and every
@@ -728,15 +741,16 @@ class EnvSetup:
         return ok
 
     # ---------------------------------------------------------- the flow
-    def check(self) -> dict:
+    def check(self, *, doctor: bool = False) -> dict:
         """Synchronous full check (fast, read-only). Returns the status the
         modal shows: each step ok/missing."""
         with self._lock:
             steps = []
             py = self._find_python()
             self.python_exe = py
-            steps.append({"id": "python", "label": "Python 3.9+",
+            steps.append({"id": "python", "label": f"Python 3.9–{'.'.join(map(str, GEN_PYTHON_MAX))}",
                           "ok": bool(py), "detail": py or "not found"})
+            missing = []
             if py:
                 missing = self._missing_deps(py)
                 steps.append({"id": "deps", "label": "Python packages (9)",
@@ -754,8 +768,29 @@ class EnvSetup:
                 steps.append({"id": "chromium", "label": "Chromium browser",
                               "ok": False, "detail": "needs Python first"})
             self.missing = [s for s in steps if not s["ok"]]
-            return {"steps": steps, "all_ok": not self.missing,
-                    "state": self.state, "python": py}
+            report = {"steps": steps, "all_ok": not self.missing,
+                      "state": self.state, "python": py}
+            if doctor:
+                report["packages"] = [
+                    {"label": GEN_PIP_NAMES.get(module, module),
+                     "status": ("unchecked" if not py else "missing" if module in missing else "ready")}
+                    for module in GEN_DEPS
+                ]
+                chromium_step = steps[-1]
+                chromium_step["status"] = "missing"
+                if not py:
+                    chromium_step["status"] = "unchecked"
+                elif "playwright" in missing:
+                    chromium_step["status"] = "unchecked"
+                    chromium_step["detail"] = "Install Playwright before checking Chromium."
+                if chromium_step["ok"]:
+                    chromium_step["ok"] = self._chromium_launches(py)
+                    chromium_step["status"] = "ready" if chromium_step["ok"] else "error"
+                    chromium_step["detail"] = ("Started and closed successfully."
+                                              if chromium_step["ok"] else
+                                              "Installed but could not start. Repair Chromium or install its system libraries.")
+                report["all_ok"] = all(step["ok"] for step in steps)
+            return report
 
     def start_install(self) -> bool:
         """Kick off the background installer thread (False if one runs)."""
@@ -764,6 +799,7 @@ class EnvSetup:
                 return False
             self.state = "installing"
             self.error = ""
+            self.finished_at = 0
             self.started_at = time.time()
             self._thread = threading.Thread(target=self._install_flow,
                                             daemon=True, name="env-setup")
@@ -822,7 +858,8 @@ class EnvSetup:
                 self._emit("all Python packages already installed ✓")
 
             # -- 3) chromium
-            if not self._chromium_ok(py):
+            chromium_ready = self._chromium_ok(py) and self._chromium_launches(py)
+            if not chromium_ready:
                 self._emit("installing Playwright Chromium (one-time, ~170 MB)…")
                 if not self._run(_chromium_install_argv(py)):
                     self.state = "failed"
@@ -831,13 +868,19 @@ class EnvSetup:
             else:
                 self._emit("Chromium already installed ✓")
 
+            if not chromium_ready and not self._chromium_launches(py):
+                self.state = "failed"
+                self.error = ("Chromium could not start after installation. On Linux, use the server installer "
+                              "to provision browser libraries. On Windows, check whether security software blocked Chromium.")
+                return
             self.state = "done"
-            self.finished_at = time.time()
             self._emit("environment ready ✓ — you can start workers / claims now")
         except Exception as e:
             self.state = "failed"
             self.error = f"{type(e).__name__}: {e}"
             log.exception("env setup failed")
+        finally:
+            self.finished_at = time.time()
 
     def status(self) -> dict:
         return {

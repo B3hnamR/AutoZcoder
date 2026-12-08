@@ -310,6 +310,9 @@ def test_manual_endpoint_uses_threaded_shared_verifier(monkeypatch):
         return {"ok": False, "status": 401, "error": "fixture"}
 
     monkeypatch.setattr(api_dash, "_generator", lambda request: SimpleNamespace(test_inbox=test_inbox))
-    result = asyncio.run(api_dash.generator_mail_test(None, "dummy-admin"))
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
+    result = asyncio.run(api_dash.generator_mail_test(request, "dummy-admin"))
+    assert request.app.state.inbox_checks == 0
+    assert request.app.state.activity_outcomes["inbox"][1] is False
     assert result["status"] == 401
     assert called and called[0] != threading.current_thread().name

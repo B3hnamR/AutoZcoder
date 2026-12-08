@@ -256,6 +256,8 @@ export async function mount({ root, signal }) {
     }
     if (!Object.keys(values).length) { toast("No changes to save", "warn"); return; }
     saving = true;
+    const failure = root.querySelector("[data-save-error]");
+    failure.textContent = "";
     for (const input of inputs) input.disabled = true;
     for (const button of $$('[data-needs-dirty]', root)) button.disabled = true;
     try {
@@ -264,7 +266,7 @@ export async function mount({ root, signal }) {
         ? "Saved " + r.changed.length + " setting(s)" + (r.restart_required ? ". Restart to apply remaining changes." : ". Applied immediately.")
         : "No changes", "ok");
       await load();
-    } catch (e) { toast("save: " + e.message, "err"); }
+    } catch (e) { failure.textContent = "Could not save your changes. " + e.message; }
     finally {
       saving = false;
       // Re-enable only what the user may edit; a host-gated control stays off.
@@ -316,6 +318,7 @@ export async function mount({ root, signal }) {
       button({ label: "Save changes", variant: "primary", onClick: save, disabled: true }),
     ]);
     bar.querySelectorAll(".btn").forEach((b) => b.setAttribute("data-needs-dirty", ""));
+    bar.prepend(el("p", { class: "field__error", "data-save-error": "", role: "alert" }));
 
     fill(root, el("div", { class: "stack" }, [
       el("div", { class: "row" }, [

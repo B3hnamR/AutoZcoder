@@ -61,6 +61,53 @@
 .auto-slots:empty { display: none; }
 
 /* Email setup: inbox status, saved domains, then the setup form. */
+.doctor { max-width: 70rem; }
+.doctor-summary {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: var(--s-4); padding: var(--s-5);
+  border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface);
+}
+.doctor h2, .doctor h3, .doctor p { margin: 0; }
+.doctor-actions { flex-wrap: wrap; }
+.doctor .btn[hidden] { display: none; }
+.doctor-results { display: grid; gap: var(--s-5); }
+.doctor-section { display: grid; gap: var(--s-3); min-width: 0; }
+.doctor-list { list-style: none; padding: 0; margin: 0; border: 1px solid var(--border); border-radius: var(--r-md); }
+.doctor-item {
+  display: grid; gap: var(--s-2); padding: var(--s-4); overflow-wrap: anywhere;
+}
+.doctor-item + .doctor-item { border-top: 1px solid var(--border-subtle); }
+.doctor-item__title {
+  display: flex; flex-wrap: wrap; justify-content: space-between;
+  align-items: baseline; gap: var(--s-2) var(--s-4);
+}
+.doctor-item__detail { display: grid; justify-items: start; gap: var(--s-2); }
+.doctor-item__detail p, .doctor-diagnostics-body > p { max-width: 68ch; }
+.doctor .doctor-section.help-details, .doctor .doctor-diagnostics {
+  padding: var(--s-3) var(--s-4); border: 1px solid var(--border); border-radius: var(--r-md);
+}
+.doctor-section.help-details > .doctor-list { margin-top: var(--s-3); }
+.doctor .doctor-optional-note { margin-top: var(--s-3); }
+.doctor-share-hint { display: inline-block; margin-inline-start: var(--s-3); font-weight: normal; }
+.doctor-output pre { max-height: 14rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.doctor-diagnostics-preview {
+  margin: 0; padding: var(--s-3); max-height: 14rem; overflow: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere; border-radius: var(--r-md); background: var(--bg);
+}
+.doctor-diagnostics-body { padding-block: var(--s-2); }
+.doctor-diagnostics-footer {
+  display: flex; flex-wrap: wrap; align-items: center;
+  gap: var(--s-2) var(--s-4); margin-top: var(--s-2);
+  padding-top: var(--s-3); border-top: 1px solid var(--border);
+}
+@media (max-width: 600px) {
+  .doctor-actions { width: 100%; }
+  .doctor-actions .btn { min-height: 44px; }
+  .doctor-summary .doctor-actions .btn { flex: 1 1 auto; }
+  .doctor-share-hint { display: block; margin-inline-start: 0; }
+  .doctor-diagnostics-footer .btn { min-height: 44px; }
+}
+
 .mail-setup.stack { max-width: 64rem; gap: var(--s-6); }
 .mail-overview {
   display: flex;
@@ -443,6 +490,8 @@
 .field__label { color: var(--fg-muted); font-size: var(--text-sm); font-weight: var(--weight-medium); }
 .field__help { color: var(--fg-faint); font-size: var(--text-xs); line-height: 1.45; }
 .field__error { color: var(--err); font-size: var(--text-xs); }
+.mail-setup .field__error:empty, .set-bar [data-save-error]:empty { position: absolute; }
+.set-bar [data-save-error] { flex: 1 0 100%; margin: 0; overflow-wrap: anywhere; }
 
 .input,
 .select,
@@ -868,6 +917,7 @@
 }
 
 .set-bar {
+  flex-wrap: wrap;
   position: sticky;
   bottom: 0;
   display: flex;

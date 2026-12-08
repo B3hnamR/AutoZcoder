@@ -20,6 +20,7 @@ def dashboard():
         errors, unexpected, calls = [], [], []
         overrides = {}
         defaults = {
+            "/admin/dash/activity": {"activity": {}, "attention": []},
             "/admin/accounts": {"accounts": []},
             "/admin/accounts/campaign_window": {"active": False, "gate": False},
             "/admin/pool/state": {},
@@ -94,6 +95,116 @@ def mount(page, name):
     page.evaluate("name => mountView(name)", name)
 
 
+def test_shell_activity_survives_navigation_and_clears_after_completion(dashboard):
+    page, _, defaults, _ = dashboard
+    path = "/admin/dash/activity"
+    defaults[path] = {"activity": {"inbox": "running"}, "attention": ["routing"]}
+    page.set_viewport_size({"width": 375, "height": 844})
+    page.evaluate("""async () => {
+      document.querySelector('#root').insertAdjacentHTML('beforebegin',
+        '<section id="dashboard-activity" class="dashboard-activity" hidden></section>' +
+        '<details id="dashboard-attention" class="dashboard-attention" hidden><summary></summary><ul></ul></details>');
+      window.activity = await import('/assets/js/core/activity.js');
+      activity.start();
+    }""")
+    bar = page.locator("#dashboard-activity")
+    bar.get_by_text("In progress").wait_for()
+    assert page.get_by_role("link", name="Review routing").get_attribute("href") == "#/generator/mail"
+    page.evaluate("location.hash = '#/doctor'; document.querySelector('#root').textContent = 'Doctor'")
+    assert bar.get_by_text("Inbox test").is_visible()
+    defaults[path] = {"activity": {"inbox": "done"}, "attention": []}
+    bar.get_by_text("Completed").wait_for(timeout=7000)
+    assert not page.locator("#dashboard-attention").is_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.evaluate("activity.stop()")
+    assert not bar.is_visible()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+def test_doctor_copies_only_previewed_diagnostics(dashboard, width):
+    page, _, defaults, _ = dashboard
+    page.set_viewport_size({"width": width, "height": 844})
+    defaults["/admin/dash/setup/status"] = {"state": "done", "lines": ["private-installer-output"]}
+    defaults["/admin/dash/doctor"] = {
+        "version": "3.0.1", "startup": "error", "recent_errors": ["inbox", "private-error"],
+        "repairable": False, "sections": [{"title": "App runtime", "items": [
+            {"label": "Gateway", "status": "ready", "detail": "private-account-data"},
+            {"label": "Microsoft Edge WebView2 Runtime", "status": "error", "detail": "private-token"},
+            {"label": "private-label", "status": "ready"},
+        ]}],
+    }
+    page.evaluate("""() => {
+      Object.defineProperty(window, 'isSecureContext', {value: true});
+      Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => { window.copiedReport = text; }}});
+    }""")
+    mount(page, "doctor")
+    assert not page.get_by_text("Gateway", exact=True).is_visible()
+    page.get_by_text("Preview diagnostics", exact=True).click()
+    report = page.locator(".doctor-diagnostics-preview")
+    preview = report.inner_text()
+    assert "App version: 3.0.1" in preview
+    assert "Desktop startup: Needs repair" in preview
+    assert "Inbox verification failed." in preview
+    assert "private-" not in preview
+    copy = page.locator(".doctor-diagnostics-footer").get_by_role("button", name="Copy diagnostics")
+    report_box, copy_box = report.bounding_box(), copy.bounding_box()
+    assert copy_box["y"] > report_box["y"] + report_box["height"]
+    copy.click()
+    page.get_by_text("Diagnostics copied.", exact=True).wait_for()
+    assert page.evaluate("copiedReport") == preview
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+def test_doctor_explains_missing_dependencies_and_rechecks_after_repair(dashboard, width):
+    page, overrides, defaults, calls = dashboard
+    page.set_viewport_size({"width": width, "height": 844})
+    status = "/admin/dash/setup/status"
+    install = "/admin/dash/setup/install"
+    report_path = "/admin/dash/doctor"
+    report = {"version": "3.0.1", "repairable": True, "sections": [
+        {"title": "App runtime", "items": [{"label": "WebView2", "status": "error",
+                                            "detail": "Could not start.", "action": "webview"}]},
+        {"title": "Generator runtime", "items": [{"label": "Python", "status": "missing",
+                                                  "detail": "No compatible interpreter."}]},
+    ]}
+    defaults.update({status: {"state": "idle"}, report_path: report})
+
+    def start(route):
+        defaults[status] = {"state": "done", "lines": ["Python installed"]}
+        report["repairable"] = False
+        report["sections"][1]["items"][0].update(status="ready", detail="Interpreter detected.")
+        route.fulfill(json={"started": True})
+
+    overrides[install] = start
+    mount(page, "doctor")
+    page.get_by_role("heading", name="2 checks need attention").wait_for()
+    assert page.get_by_role("link", name="Get WebView2 from Microsoft").is_visible()
+    assert not any(method == "POST" for method, *_ in calls)
+    page.get_by_role("button", name="Install or repair generator tools").click()
+    page.get_by_role("heading", name="1 check needs attention").wait_for()
+    assert not page.get_by_role("button", name="Install or repair generator tools").is_visible()
+    assert page.get_by_text("Installation output", exact=True).is_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_doctor_retries_install_status_after_temporary_failure(dashboard):
+    page, overrides, defaults, _ = dashboard
+    page.clock.install()
+    status_path = "/admin/dash/setup/status"
+    defaults[status_path] = {"state": "installing"}
+    defaults["/admin/dash/doctor"] = {"version": "3.0.1", "sections": [], "repairable": False}
+    mount(page, "doctor")
+    page.get_by_role("heading", name="Installing generator tools…").wait_for()
+    overrides[status_path] = lambda route: route.fulfill(status=503)
+    page.clock.run_for(1800)
+    page.get_by_role("heading", name="Waiting for installation status").wait_for()
+    del overrides[status_path]
+    defaults[status_path] = {"state": "done", "lines": ["Installation complete"]}
+    page.clock.run_for(1800)
+    page.get_by_role("heading", name="Required checks passed").wait_for()
+
+
 def test_dashboard_sidebar_opens_separate_generator_and_route_pages(dashboard):
     page, _, defaults, calls = dashboard
     defaults.update({
@@ -133,12 +244,14 @@ def test_dashboard_sidebar_opens_separate_generator_and_route_pages(dashboard):
         "custom_ai_url": "https://other.invalid/v1", "custom_ai_model": "",
     }) in calls
     page.set_viewport_size({"width": 375, "height": 812})
+    page.locator('#nav a[href="#/generator/mail"]').evaluate("link => link.focus()")
+    assert not page.evaluate("document.activeElement.closest('.sidebar') !== null")
     page.locator("#nav-toggle").click()
     nav.get_by_role("link", name="Email setup", exact=True).click()
     page.get_by_text("Connect a Cloudflare domain", exact=False).wait_for()
     assert title.inner_text() == "Email setup"
     assert page.locator("#nav-toggle").get_attribute("aria-expanded") == "false"
-    assert nav.get_by_role("link", name="Email setup", exact=True).get_attribute("aria-current") == "page"
+    assert nav.locator('a[href="#/generator/mail"]').get_attribute("aria-current") == "page"
     page.goto("http://dashboard.test/shell#/generator")
     page.get_by_role("button", name="Start manual signup", exact=True).wait_for()
     assert page.get_by_label("Endpoint URL", exact=True).count() == 0
@@ -267,6 +380,47 @@ def test_ip_picker_refreshes_without_saving_a_fallback_or_clearing_the_last_sour
 
 
 
+def test_manual_signup_blocks_second_click_while_starting(dashboard):
+    page, overrides, defaults, calls = dashboard
+    held = []
+    mail = "/admin/dash/generator/mail"
+    start = "/admin/dash/generator/start"
+    overrides[mail] = lambda route: held.append(route)
+    defaults["/admin/dash/setup/check"] = {"all_ok": True}
+    defaults[start] = {"started": ["worker"]}
+    mount(page, "generator")
+    button = page.get_by_role("button", name="Start manual signup", exact=True)
+    with page.expect_request("**" + mail):
+        button.click()
+    assert button.is_disabled()
+    button.dispatch_event("click")
+    held.pop().fulfill(json={"ready": True})
+    page.get_by_text("Started 1 worker", exact=True).wait_for()
+    assert button.is_enabled()
+    assert sum(path == mail for _, path, _ in calls) == 1
+    assert sum(path == start for _, path, _ in calls) == 1
+
+
+@pytest.mark.parametrize("state", ["failed", "killed"])
+def test_auto_generate_can_clear_unsuccessful_workers(dashboard, state):
+    page, _, defaults, _ = dashboard
+    defaults["/admin/dash/generator/auto"]["workers"] = [{"name": "worker-1", "state": state}]
+    mount(page, "auto-generate")
+    assert page.get_by_role("button", name="Clear finished", exact=True).is_enabled()
+
+
+def test_generator_sends_missing_dependencies_to_doctor(dashboard):
+    page, _, defaults, calls = dashboard
+    defaults["/admin/dash/generator/mail"] = {"ready": True}
+    defaults["/admin/dash/setup/check"] = {"all_ok": False}
+    mount(page, "generator")
+    assert not page.get_by_role("button", name="Environment setup").count()
+    page.get_by_role("button", name="Start manual signup", exact=True).click()
+    page.wait_for_function("location.hash === '#/doctor'")
+    assert not page.get_by_role("dialog").count()
+    assert not any(path in ("/admin/dash/generator/start", "/admin/dash/setup/install") for _, path, _ in calls)
+
+
 def test_generator_start_points_to_email_setup_before_launch(dashboard):
     page, _, _, calls = dashboard
     mount(page, "generator")
@@ -354,11 +508,12 @@ def test_mail_status_failure_keeps_form_and_secrets_through_recovery(dashboard):
         page.locator("#" + field).fill(value)
     page.evaluate("window.originalToken = document.querySelector('#mail-cf-token')")
     page.evaluate("view.refresh()")
-    assert page.get_by_role("alert").is_visible()
+    status_error = page.get_by_text("Email status unavailable:", exact=False)
+    assert status_error.is_visible()
     defaults[path] = {"inbox_url": "https://server.example/inbox", "cf_token_set": True}
     del overrides[path]
     page.evaluate("view.refresh()")
-    assert not page.get_by_role("alert").is_visible()
+    assert not status_error.is_visible()
     assert page.evaluate("originalToken === document.querySelector('#mail-cf-token')")
     for field, value in values.items():
         assert page.locator("#" + field).input_value() == value
