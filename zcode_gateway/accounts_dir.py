@@ -368,7 +368,7 @@ def write_snapshot(path: Path, fields: dict[str, str]) -> None:
         "", "token_prefix", "expires_at", "expires_at_ms", "token_lifetime_s",
         "issuer", "client_id",
         "", "balance_micro", "balance_usd", "plan",
-        "", "access_token", "refresh_token",
+        "", "access_token", "refresh_token", "refresh_cookie",
     ]
     lines = ["# Zcode account snapshot"]
     for key in order:

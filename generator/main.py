@@ -210,6 +210,47 @@ def is_guest_token(token: str) -> bool:
     return em.endswith('@guest.com') or em.startswith('guest-')
 
 
+# chat.z.ai hands the renewable session grant to finish_signup (cookie) and
+# rotates it on /auths/refresh. The claim runs seconds later in this same
+# process, so a module-level slot carries it without changing signup()'s
+# string return contract.
+LAST_REFRESH_COOKIE = ''
+
+
+def finish_signup_token(body) -> str:
+    """Session token from either protocol shape.
+
+    token_v2 answers {code, data:{user, token}}; the legacy shape nests it at
+    user.token. Returns '' when neither is present."""
+    if not isinstance(body, dict):
+        return ""
+    data = body.get('data') if isinstance(body.get('data'), dict) else {}
+    user = body.get('user') if isinstance(body.get('user'), dict) else {}
+    return str(data.get('token') or user.get('token') or "")
+
+
+def credential_line(email: str, password: str, token: str) -> str:
+    """One accounts-file row: email:password[:refresh_cookie]:token.
+
+    The session grant sits before the token so every reader that keys on
+    `parts[-1]` keeps working."""
+    grant = f":{LAST_REFRESH_COOKIE}" if LAST_REFRESH_COOKIE else ""
+    return f"{email}:{password}{grant}:{token}\n"
+
+
+def _read_refresh_cookie(context) -> str:
+    # context.cookies(url) filters by PATH: the grant lives on
+    # Path=/api/v1/auths, so a bare origin lookup misses it.
+    try:
+        for c in context.cookies():
+            if (c.get('name') == '__Secure-owui_refresh'
+                    and 'chat.z.ai' in (c.get('domain') or '')):
+                return c.get('value', '') or ''
+    except Exception:
+        pass
+    return ''
+
+
 # The app sends a data: URI avatar in finish_signup (not "/user.png"); match it.
 AVATAR_DATA_URI = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC"
                    "AAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
@@ -1380,19 +1421,31 @@ def signup(email, password, mail=None):
                     verify_status = r['status']
                     logger.info(f"verify_email: status={r['status']} body={str(r['body'])[:200]}")
                     # finish_signup returns the session token in its body:
-                    #   {"success":true,"user":{"token":"eyJ...","email":"..."}}
+                    #   {... "data":{"user":{...},"token":"eyJ..."}}
+                    # chat.z.ai only mints a WEBSESSION (token_v2) session when
+                    # asked with session_mode=token_v2 + x-webui-csrf; the
+                    # default legacy token is rejected at authorize since the
+                    # 2026-12-07 session change ("User not logged in").
                     # The manual capture used a data: URI avatar, so match that.
-                    r = _page_post('/api/v1/auths/finish_signup',
-                                   {'username': username, 'email': email, 'token': verify_token,
-                                    'password': password,
-                                    'profile_image_url': AVATAR_DATA_URI,
-                                    'sso_redirect': None},
-                                   finish_headers)
+                    finish_body = {'username': username, 'email': email,
+                                   'token': verify_token, 'password': password,
+                                   'profile_image_url': AVATAR_DATA_URI,
+                                   'sso_redirect': None}
+                    finish_csrf = dict(finish_headers, **{'x-webui-csrf': '1'})
+                    r = _page_post('/api/v1/auths/finish_signup?session_mode=token_v2',
+                                   finish_body, finish_csrf)
+                    # A 5xx means the finalizer ran (and may have created the
+                    # account already); only an unknown-protocol answer is worth
+                    # a legacy retry.
+                    if r['status'] in (400, 404, 405, 422):
+                        logger.info(f"finish_signup token_v2 {r['status']} — retrying legacy")
+                        r = _page_post('/api/v1/auths/finish_signup', finish_body,
+                                       finish_headers)
                     finish_status = r['status']
-                    logger.info(f"finish_signup: status={r['status']} body={str(r['body'])[:200]}")
+                    logger.info("finish_signup: status=%s", finish_status)
                     try:
                         fj = json.loads(r['body'])
-                        finish_token = (fj.get('user') or {}).get('token')
+                        finish_token = finish_signup_token(fj)
                         if finish_token:
                             logger.info(f"finish_signup issued token "
                                         f"(email={token_email(finish_token)})")
@@ -1402,7 +1455,7 @@ def signup(email, password, mail=None):
                         # Captured live 2026-10-22: the worker retried the SAME direct
                         # route 5 times against a 10-HOUR IP lockout, burning an email
                         # + captcha + verify cycle per retry for nothing.
-                        det = (fj.get('detail') or {})
+                        det = (fj.get('detail') or (fj.get('data') or {}).get('detail') or {})
                         if r['status'] == 429 and det.get('code') == 'SIGNUP_RATE_LIMITED':
                             finish_rate_limited = (
                                 int(det.get('retry_after_seconds') or 0),
@@ -1437,7 +1490,10 @@ def signup(email, password, mail=None):
                         logger.debug('Could not read fallback browser session storage')
 
                 if token:
-                    logger.info(f"Account token email={token_email(token)}")
+                    global LAST_REFRESH_COOKIE
+                    LAST_REFRESH_COOKIE = _read_refresh_cookie(context)
+                    logger.info(f"Account token email={token_email(token)}"
+                                + (f" (refresh grant saved)" if LAST_REFRESH_COOKIE else ""))
                     browser.close()
                     _rm_profile(account_profile)
                     return token
@@ -1937,7 +1993,9 @@ def _main(auto_result=None):
                     try:
                         from plan_check import check_account_plan
                         try:
-                            plan = check_account_plan(token, log=logger.info)
+                            plan = check_account_plan(
+                                token, log=logger.info,
+                                refresh_cookie=LAST_REFRESH_COOKIE)
                         except Exception as e:
                             if auto or env_on('ZAI_REQUIRE_PROXY'):
                                 raise   # strict routes never retry directly
@@ -1947,7 +2005,9 @@ def _main(auto_result=None):
                                            f"— retrying direct")
                             saved = os.environ.pop('ZAI_PROXY', None)
                             try:
-                                plan = check_account_plan(token, log=logger.info)
+                                plan = check_account_plan(
+                                    token, log=logger.info,
+                                    refresh_cookie=LAST_REFRESH_COOKIE)
                             finally:
                                 if saved:
                                     os.environ['ZAI_PROXY'] = saved
@@ -1958,7 +2018,7 @@ def _main(auto_result=None):
                         logger.warning(f"plan check failed: {e}")
 
                 with open(ACC_FILE, 'a') as f:
-                    f.write(f"{email}:{password}:{token}\n")
+                    f.write(credential_line(email, password, token))
 
                 # Start Plan claim (billing preview + marketing feed -> billing/claim).
                 # The signup grant was removed: a fresh account is NOT given a
@@ -1987,6 +2047,7 @@ def _main(auto_result=None):
                         from claim_start import claim_start as run_claim_start
                         rc = run_claim_start(token, log=logger.info,
                                              force_direct=auto and route_policy == 'direct',
+                                             refresh_cookie=LAST_REFRESH_COOKIE,
                                              **({'proxy_fallback': False} if auto else {}))
                         start_plan = bool(rc.get('claimed'))
                         start_plan_id = rc.get('plan_id') or ''
@@ -2071,20 +2132,20 @@ def _main(auto_result=None):
                 if starter:
                     starter_count += 1
                     with open(STARTER_FILE, 'a', encoding='utf-8') as f:
-                        f.write(f"{email}:{password}:{token}\n")
+                        f.write(credential_line(email, password, token))
                     if start_plan:
                         with open(os.path.join(RESULTS_DIR, f'startplan{OUT_SUFFIX}.txt'),
                                   'a', encoding='utf-8') as f:
-                            f.write(f"{email}:{password}:{token}\n")
+                            f.write(credential_line(email, password, token))
                         logger.info(f"Account {i+1} Start Plan claimed -> "
                                     f"startplan{OUT_SUFFIX}.txt")
                 if global_build:
                     with open(os.path.join(OUTPUT_DIR, 'starter100m.txt'), 'a', encoding='utf-8') as f:
-                        f.write(f"{email}:{password}:{token}\n")
+                        f.write(credential_line(email, password, token))
                     logger.info(f"Account {i+1} 100M Global Build active -> {STARTER_FILE}100m")
                 if giveaway500:
                     with open(os.path.join(OUTPUT_DIR, 'accounts500m.txt'), 'a', encoding='utf-8') as f:
-                        f.write(f"{email}:{password}:{token}\n")
+                        f.write(credential_line(email, password, token))
                     logger.info(f"Account {i+1} 500M giveaway claimed -> accounts500m.txt")
 
                 logger.info(f"Account {i+1} created with an account token (not logged)")

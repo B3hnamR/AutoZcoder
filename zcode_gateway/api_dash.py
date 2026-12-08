@@ -1286,7 +1286,8 @@ def _generator_for_state(state):
                     if auto and cancelled():
                         return cancelled_result()
                     try:
-                        zjwt = get_zcode_jwt(chat_token, log=lambda *a: None)
+                        zjwt = get_zcode_jwt(chat_token, log=lambda *a: None,
+                                             refresh_cookie=info.get("refresh_cookie") or "")
                     except Exception as exc:
                         # transient network failure: cost ONE attempt, not all
                         # three (an escaping exception used to jump straight
@@ -1361,7 +1362,8 @@ def _generator_for_state(state):
                 account = mint_and_register(
                     state.cfg.accounts.dir, email, zjwt,
                     state.cfg.upstream.fingerprint.device_mid,
-                    plan=chosen_plan, password=info.get("password"))
+                    plan=chosen_plan, password=info.get("password"),
+                    refresh_cookie=info.get("refresh_cookie") or "")
                 if account:
                     log.info("generator: %s joined the pool (plan=%s)", email, chosen_plan)
                     fut = asyncio.run_coroutine_threadsafe(

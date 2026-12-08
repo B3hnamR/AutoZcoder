@@ -46,6 +46,13 @@ CALLBACK = "https://zcode.z.ai/api/v1/oauth/cli/callback/zai"
 INIT = "https://zcode.z.ai/api/v1/oauth/cli/init"
 POLL = "https://zcode.z.ai/api/v1/oauth/cli/poll/"
 AUTHORIZE = "https://chat.z.ai/api/oauth/authorize"
+# chat.z.ai web sessions moved to a signed token_v2 scheme (aud=web, exp, jti)
+# after the 2026-12-07 credential-store incident. The legacy signup token is
+# now rejected at authorize with "User not logged in" / LEGACY_TOKEN_INVALID,
+# while a token_v2 session is accepted. `/auths/refresh` trades the
+# `__Secure-owui_refresh` cookie for a fresh token_v2 session, so a token that
+# expires (1h) can be renewed without another captcha.
+CHAT_REFRESH = "https://chat.z.ai/api/v1/auths/refresh"
 
 # The gift/preview list is version-gated: 3.14.3..3.16.0 answer [], 3.16.1+
 # name the plan, marketing offers need 3.17.1+, and 4.x requires the 4.0.0
@@ -312,8 +319,104 @@ def build_headers(access_token=None, device_mid=None, include_api_key=True):
     return h
 
 
-def get_zcode_jwt(chat_token, log=print):
-    """chat.z.ai token -> OAuth device flow -> zcodeJWT. Returns None on failure."""
+def _jwt_claims(token):
+    """Unverified JWT payload ({} when unreadable)."""
+    import base64
+    try:
+        parts = str(token or "").split(".")
+        if len(parts) != 3:
+            return {}
+        pad = "=" * (-len(parts[1]) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(parts[1] + pad))
+        return claims if isinstance(claims, dict) else {}
+    except Exception:
+        return {}
+
+
+def is_legacy_chat_token(token) -> bool:
+    """True for the old signup session JWT that chat now rejects.
+
+    A token_v2 session carries `aud=web` + `exp`; the legacy one (and the
+    guest JWT) does not. Sending a legacy token to authorize is pointless:
+    it answers 200 {"error":"unauthorized"}."""
+    claims = _jwt_claims(token)
+    return not claims or claims.get("aud") != "web" or not claims.get("exp")
+
+
+def refresh_chat_session(token, refresh_cookie, log=print):
+    """Trade the `__Secure-owui_refresh` cookie for a fresh token_v2 session.
+
+    Returns (token, rotated_cookie); (None, "") when the grant is gone.
+    The cookie is minted by finish_signup?session_mode=token_v2 and rotated on
+    every refresh, so the caller must persist the new one."""
+    if not refresh_cookie:
+        return None, ""
+    h = {
+        "authorization": "Bearer " + str(token or ""),
+        "cookie": "__Secure-owui_refresh=" + refresh_cookie,
+        "x-webui-csrf": "1",
+        "content-type": "application/json",
+        "origin": "https://chat.z.ai",
+        "user-agent": "Mozilla/5.0",
+    }
+    r = _request("POST", CHAT_REFRESH, headers=h, json={}, timeout=30,
+                 verify=_VERIFY, log=log)
+    if r.status_code != 200:
+        log(f"  chat: session refresh {r.status_code} {r.text[:120]}")
+        return None, ""
+    try:
+        d = r.json().get("data") or {}
+    except Exception:
+        return None, ""
+    fresh = d.get("token")
+    if not isinstance(fresh, str) or fresh.count(".") != 2:
+        return None, ""
+    rotated = refresh_cookie
+    for part in (r.headers.get("set-cookie") or "").split(","):
+        part = part.strip()
+        if part.startswith("__Secure-owui_refresh="):
+            rotated = part.split(";", 1)[0].split("=", 1)[1]
+            break
+    return fresh, rotated
+
+
+def _authorize_code(chat_token, state, log=print, redirect_uri=None):
+    """POST the consent; returns (code, status, text) — code is None on refusal."""
+    r = request_authorize(chat_token, state, redirect_uri=redirect_uri, log=log)
+    code = None
+    try:
+        code = re.search(r"code=(code-[0-9a-fA-F]+)",
+                         r.json().get("redirect_url", ""))
+        code = code.group(1) if code else None
+    except Exception:
+        pass
+    return code, r.status_code, r.text[:180]
+
+
+def request_authorize(chat_token, state, *, redirect_uri=None, log=print):
+    """Consent for one flow with the ACCOUNT's chat.z.ai session token."""
+    return _request("POST", AUTHORIZE, headers={
+        "authorization": "Bearer " + chat_token,
+        "content-type": "application/x-www-form-urlencoded",
+        "x-region": "overseas",
+        "origin": "https://chat.z.ai",
+        "x-webui-csrf": "1",
+        "user-agent": "Mozilla/5.0",
+    }, data={
+        "client_id": CLIENT_ID,
+        "redirect_uri": redirect_uri or BRIDGE_REDIRECT,
+        "state": state,
+        "response_type": "code",
+        "action": "approve",
+    }, timeout=30, verify=_VERIFY, log=log)
+
+
+def get_zcode_jwt(chat_token, log=print, refresh_cookie=""):
+    """chat.z.ai token -> OAuth device flow -> zcodeJWT. Returns None on failure.
+
+    `refresh_cookie` (the `__Secure-owui_refresh` value) upgrades an expired or
+    legacy token to a token_v2 session before consenting — chat.z.ai stopped
+    accepting the legacy signup JWT on 2026-12-07."""
     poll_token = secrets.token_hex(32)
 
     # init/poll carry the self-chosen poll token; x-api-key is dropped there.
@@ -338,29 +441,25 @@ def get_zcode_jwt(chat_token, log=print):
     m = re.search(r"state=([^&]+)", authorize_url)
     state = m.group(1) if m else ""
     interval = int(d.get("poll_interval_sec") or 2)
+    redirect_uri = ""
+    m = re.search(r"[?&]redirect_uri=([^&]+)", authorize_url)
+    if m:
+        from urllib.parse import unquote
+        redirect_uri = unquote(m.group(1))
 
-    # consent with the ACCOUNT's chat.z.ai bearer token
-    r = _request("POST", AUTHORIZE, headers={
-        "authorization": "Bearer " + chat_token,
-        "content-type": "application/x-www-form-urlencoded",
-        "x-region": "overseas",
-        "origin": "https://chat.z.ai",
-        "user-agent": "Mozilla/5.0",
-    }, data={
-        "client_id": CLIENT_ID,
-        "redirect_uri": BRIDGE_REDIRECT,
-        "state": state,
-        "response_type": "code",
-        "action": "approve",
-    }, timeout=30, verify=_VERIFY, log=log)
-    code = None
-    try:
-        code = re.search(r"code=(code-[0-9a-fA-F]+)", r.json().get("redirect_url", ""))
-        code = code.group(1) if code else None
-    except Exception:
-        pass
+    # consent with the ACCOUNT's chat.z.ai session
+    code, status, text = _authorize_code(chat_token, state, log=log,
+                                         redirect_uri=redirect_uri)
+    if not code and (refresh_cookie or is_legacy_chat_token(chat_token)):
+        fresh, rotated = refresh_chat_session(chat_token, refresh_cookie, log=log)
+        if fresh:
+            chat_token = fresh
+            code, status, text = _authorize_code(chat_token, state, log=log,
+                                                 redirect_uri=redirect_uri)
+            if code:
+                log("  chat: session refreshed to token_v2")
     if not code:
-        log(f"  plan: authorize failed {r.status_code} {r.text[:180]}")
+        log(f"  plan: authorize failed {status} {text}")
         return None
 
     _request("GET", CALLBACK + f"?code={code}&state={state}", headers=h_init,
@@ -762,8 +861,8 @@ def claim_plan(zcode_jwt, plan_id, verify_param="", region="", log=print) -> dic
     return j
 
 
-def check_account_plan(chat_token, log=print):
-    zjwt = get_zcode_jwt(chat_token, log=log)
+def check_account_plan(chat_token, log=print, refresh_cookie=""):
+    zjwt = get_zcode_jwt(chat_token, log=log, refresh_cookie=refresh_cookie)
     if not zjwt:
         return None
     return get_plan(zjwt, log=log)

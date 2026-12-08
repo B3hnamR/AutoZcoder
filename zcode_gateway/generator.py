@@ -1195,7 +1195,9 @@ class GenWorker:
                 parts = row.split(":")
                 if len(parts) >= 3 and parts[-1].startswith("eyJ"):
                     self.email = parts[0]
+                    # email:password[:refresh_cookie]:token
                     return {"email": parts[0], "password": parts[1],
+                            "refresh_cookie": parts[2] if len(parts) >= 4 else "",
                             "chat_token": parts[-1]}
         return None
 
@@ -2622,7 +2624,9 @@ class GeneratorManager:
                     ln = ln.strip()
                     if not ln or ln.count(":") < 2:
                         continue
-                    email, password, token = ln.split(":", 2)
+                    parts = ln.split(":")
+                    email, password, token = parts[0], parts[1], parts[-1]
+                    refresh_cookie = parts[2] if len(parts) >= 4 else ""
                     email, token = email.strip().lower(), token.strip()
                     if not email or email in seen or email in done:
                         continue
@@ -2630,6 +2634,7 @@ class GeneratorManager:
                         continue
                     seen.add(email)
                     out.append({"email": email, "password": password,
+                                "refresh_cookie": refresh_cookie,
                                 "chat_token": token})
         return out
 
@@ -2656,7 +2661,8 @@ class GeneratorManager:
             for path in sorted(base.glob("accounts*.txt")):
                 for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
                     try:
-                        email, password, token = line.strip().split(":", 2)
+                        parts = line.strip().split(":")
+                        email, password, token = parts[0], parts[1], parts[-1]
                         email, token = email.strip().lower(), token.strip()
                         payload = token.split(".")[1]
                         ident = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
@@ -2666,8 +2672,10 @@ class GeneratorManager:
                                 or str(ident.get("email") or "").lower() != email
                                 or email.endswith("@guest.com") or email.startswith("guest-")):
                             continue
-                        accounts.setdefault(email, {"email": email, "password": password,
-                                                    "chat_token": token})
+                        accounts.setdefault(email, {
+                            "email": email, "password": password,
+                            "refresh_cookie": parts[2] if len(parts) >= 4 else "",
+                            "chat_token": token})
                     except (ValueError, IndexError, AttributeError):
                         continue
         return [info for email, info in accounts.items() if email not in granted]

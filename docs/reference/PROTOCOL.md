@@ -51,6 +51,25 @@ snapshot; a spent grant answers 400/401 and is dropped, after which a 401 parks
 then kills the account for a fresh login/import. Accounts without a grant still
 recover only by loading a changed credential from their source.
 
+## chat.z.ai web session (consent step)
+
+The consent `POST chat.z.ai/api/oauth/authorize` authenticates with a chat web
+session, and since the 2026-12-07 session change it only accepts the new
+signed `token_v2` session (`aud=web`, `exp`, `jti`, `iss=user-service`). The
+legacy signup JWT answers `200 {"error":"unauthorized","message":"User not
+logged in"}` and `/auths/refresh` calls it `LEGACY_TOKEN_INVALID`.
+
+The web client mints a token_v2 session by POSTing
+`/api/v1/auths/finish_signup?session_mode=token_v2` with `x-webui-csrf: 1`; the
+response is `{code, data:{user, token, expires_in, session_mode}}` plus an
+HttpOnly `__Secure-owui_refresh` cookie (`Path=/api/v1/auths`) that `/auths…
+refresh` trades for a replacement token (also with `x-webui-csrf: 1`). The
+generator therefore finishes signup in token_v2 mode, keeps the refresh cookie
+as the `refresh_cookie` snapshot/accounts-file field, and refreshes before
+consenting when a stored token is legacy or near expiry. The session token
+expires after an hour; the cookie is the renewable credential.
+
+
 ## Credential encryption: correction to the audit prose
 
 The local client implements `enc:v1:<iv>.<tag>.<ciphertext>`, each part base64url.
