@@ -717,6 +717,13 @@ def fetch_captcha_config():
         return {}
 
 
+def _signup_password(symbols: str) -> str:
+    rng = random.SystemRandom()
+    chars = rng.choices(string.ascii_letters + string.digits + symbols, k=15)
+    chars.insert(rng.randrange(16), rng.choice(string.digits))
+    return ''.join(chars)
+
+
 class MailTM:
 
     def __init__(self):
@@ -767,7 +774,7 @@ class MailTM:
 
         username = ''.join(random.choices(string.ascii_lowercase + string.digits, k=10))
         self.email = f"{username}@{domain}"
-        self.password = ''.join(random.choices(string.ascii_letters + string.digits + '!@#$%^&*', k=16))
+        self.password = _signup_password('!@#$%^&*')
 
         payload = {
             'address': self.email,
@@ -1626,8 +1633,7 @@ class CatchAllMail:
             return False
         local = 'zai' + ''.join(random.choices(string.ascii_lowercase + string.digits, k=10))
         self.email = f"{local}@{self._pick_domain()}"
-        self.password = ''.join(random.choices(
-            string.ascii_letters + string.digits + "!@#$%*", k=16))
+        self.password = _signup_password('!@#$%*')
         return True
 
     def get_token(self) -> bool:
