@@ -170,7 +170,7 @@ def test_deploy_surfaces_the_login_error(tmp_path, monkeypatch):
     monkeypatch.setattr(mgr, "_ensure_node", lambda progress=None: {"ok": True, "npx": "npx"})
     monkeypatch.setattr(mgr, "export_worker", lambda: {"ok": True, "path": str(tmp_path)})
 
-    def fake_run_capture(args, cwd, timeout, env=None):
+    def fake_run_capture(args, cwd, timeout, env=None, cancel=None, on_line=None):
         at = args.index("wrangler") if "wrangler" in args else 2
         sub = tuple(args[at + 1:])
         if sub == ("whoami",):

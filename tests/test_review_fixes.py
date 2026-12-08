@@ -273,7 +273,7 @@ def test_headless_server_without_token_gets_a_clear_error_not_a_browser_hang(tmp
     monkeypatch.setattr(mgr, "export_worker", lambda: {"ok": True, "path": str(tmp_path)})
     seen = []
 
-    def fake_run(args, cwd, timeout, env=None):
+    def fake_run(args, cwd, timeout, env=None, cancel=None, on_line=None):
         seen.append(args)
         import subprocess
         return subprocess.CompletedProcess(args, 1, "", "not logged in")

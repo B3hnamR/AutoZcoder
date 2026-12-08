@@ -617,9 +617,14 @@ def _update_phase(state, status):
 
 
 def _activity_finished(request: Request, kind: str, ok: bool) -> None:
-    outcomes = getattr(request.app.state, "activity_outcomes", None)
+    # Activity tracking is advisory: a missing app state must never turn a
+    # finished download or deploy into a 500.
+    shell = getattr(getattr(request, "app", None), "state", None)
+    if shell is None:
+        return
+    outcomes = getattr(shell, "activity_outcomes", None)
     if outcomes is None:
-        outcomes = request.app.state.activity_outcomes = {}
+        outcomes = shell.activity_outcomes = {}
     outcomes[kind] = (time.monotonic(), ok)
 
 
@@ -1676,6 +1681,46 @@ async def generator_mail_deploy_status(request: Request, key: str = Depends(admi
         return {"exported": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
+@router.get("/admin/dash/generator/mail/preflight")
+async def generator_mail_preflight(request: Request, key: str = Depends(admin_key)) -> dict:
+    """Fast read-only verdict on whether setup can succeed, so a missing domain
+    or an expired token is caught in seconds instead of two minutes into a run."""
+    mgr = _generator(request)
+    try:
+        return await asyncio.to_thread(mgr.preflight)
+    except Exception as exc:
+        return {"ok": False, "checks": [],
+                "error": f"Could not check the setup ({type(exc).__name__})."}
+
+
+@router.get("/admin/dash/generator/mail/deploy-progress")
+async def generator_mail_deploy_progress(request: Request, after: int = 0,
+                                         key: str = Depends(admin_key)) -> dict:
+    """Lines and per-stage status for a running setup. Polled by the wizard, so
+    it stays cheap: in-memory only, no subprocess and no Cloudflare call."""
+    return _generator(request).deploy_progress(after)
+
+
+@router.post("/admin/dash/generator/mail/deploy-cancel")
+async def generator_mail_deploy_cancel(request: Request, key: str = Depends(admin_key)) -> dict:
+    """Stop a running setup instead of waiting out a ten-minute login timeout."""
+    return _generator(request).cancel_deploy()
+
+
+@router.get("/admin/dash/generator/mail/delivery")
+async def generator_mail_delivery(request: Request, domain: str = "",
+                                  key: str = Depends(admin_key)) -> dict:
+    """Prove mail can actually arrive for one domain: zone active, catch-all on
+    the worker, and the Cloudflare MX records really in DNS. A correct catch-all
+    with foreign MX records looks fine but silently drops every signup email."""
+    mgr = _generator(request)
+    try:
+        return await asyncio.to_thread(mgr.domain_delivery_status, domain)
+    except Exception as exc:
+        return {"domain": domain, "ok": False,
+                "error": f"Could not check mail delivery ({type(exc).__name__})."}
+
+
 @router.post("/admin/dash/generator/mail/deploy")
 async def generator_mail_deploy(request: Request, body: dict = Body(default={}),
                                 key: str = Depends(admin_key)) -> dict:
@@ -1697,10 +1742,13 @@ async def generator_mail_deploy(request: Request, body: dict = Body(default={}),
             str(body.get("cf_token") or ""), str(body.get("cf_account_id") or ""),
             str(body.get("cf_global_key") or ""), str(body.get("cf_email") or ""))
     except Exception as exc:
-        result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        result = {"ok": False, "error": f"Email setup failed ({type(exc).__name__}). Retry it."}
     finally:
         shell.mail_deploys -= 1
-    _activity_finished(request, "mail", bool(result.get("ok")))
+    # A refused start (another run already going) is not an attempt: recording
+    # it would clear the activity flag the running setup still owns.
+    if not result.get("busy"):
+        _activity_finished(request, "mail", bool(result.get("ok")))
     result["steps"] = log_lines
     return result
 

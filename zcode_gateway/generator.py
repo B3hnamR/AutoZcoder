@@ -1692,36 +1692,92 @@ def classify_proxy_entry(entry: dict, url: str, bad: set, used: set, max_fails: 
     return "failing"
 
 
-def _run_capture(args, cwd, timeout, env=None) -> subprocess.CompletedProcess:
+class DeployCancelled(Exception):
+    """The user stopped email setup while a wrangler step was running."""
+
+
+def _kill_process_tree(proc: subprocess.Popen) -> None:
+    """Kill npx -> node -> wrangler as a group, so no orphan keeps the OAuth
+    port bound and makes the next login fail with "address in use"."""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                           capture_output=True, timeout=10, **_child_kwargs())
+        else:
+            import signal
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        proc.kill()
+    except Exception:
+        pass
+
+
+def _run_capture(args, cwd, timeout, env=None, cancel=None,
+                 on_line=None) -> subprocess.CompletedProcess:
     """subprocess.run(capture_output) that kills the whole process TREE on
     timeout. `npx` is a .cmd shim in front of node: run()'s own kill only hits
     the shim, orphaning node — which then keeps wrangler's OAuth port bound and
-    makes the next login attempt fail with "address in use"."""
+    makes the next login attempt fail with "address in use".
+
+    `cancel` is a threading.Event polled while the child runs; setting it kills
+    the tree and raises DeployCancelled. `on_line` receives output lines as they
+    arrive, which is the only way the device-login URL and code can reach the
+    dashboard while the user still needs them.
+    """
     extra = {"start_new_session": True} if os.name != "nt" else {}
+    streaming = on_line is not None
     proc = subprocess.Popen(
-        args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        args, cwd=cwd, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT if streaming else subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace", shell=False, env=external_process_env(env),
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **extra)
-    try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
+
+    collected: list[str] = []
+    pump = None
+    if streaming:
+        def drain():
+            for line in proc.stdout:
+                collected.append(line)
+                text = _clean_output(line).strip()
+                if text and not _NOISE_LINE.match(text):
+                    try:
+                        on_line(text)
+                    except Exception:
+                        pass
+
+        pump = threading.Thread(target=drain, name="wrangler-out", daemon=True)
+        pump.start()
+
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            _kill_process_tree(proc)
+            if pump is not None:
+                pump.join(5)
+            out = "".join(collected)
+            if not streaming:
+                try:
+                    out, err = proc.communicate(timeout=5)
+                except Exception:
+                    out = err = ""
+                raise subprocess.TimeoutExpired(args, timeout, output=out, stderr=err)
+            raise subprocess.TimeoutExpired(args, timeout, output=out, stderr="")
+        if cancel is not None and cancel.is_set():
+            _kill_process_tree(proc)
+            if pump is not None:
+                pump.join(5)
+            raise DeployCancelled("email setup stopped")
         try:
-            if os.name == "nt":
-                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                               capture_output=True, timeout=10, **_child_kwargs())
-            else:
-                # whole group: npx -> node -> wrangler (keeps the OAuth port bound)
-                import signal
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            proc.kill()
-        except Exception:
-            pass
-        try:
-            out, err = proc.communicate(timeout=5)
-        except Exception:
-            out = err = ""
-        raise subprocess.TimeoutExpired(args, timeout, output=out, stderr=err)
-    return subprocess.CompletedProcess(args, proc.returncode, out, err)
+            # Short waits keep cancellation responsive without a busy loop.
+            if streaming:
+                proc.wait(timeout=min(0.5, remaining))
+                pump.join(5)
+                return subprocess.CompletedProcess(
+                    args, proc.returncode, "".join(collected), "")
+            out, err = proc.communicate(timeout=min(0.5, remaining))
+            return subprocess.CompletedProcess(args, proc.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            continue
 
 
 def _extract_node_archive(archive: Path, dest: Path) -> None:
@@ -2263,6 +2319,7 @@ class GeneratorManager:
     def _cf_call(self, method: str, path: str, json_body=None, params=None) -> dict:
         """One Cloudflare API call with the stored token. Returns the parsed
         envelope; raises RuntimeError with a readable message on any failure."""
+        self._check_deploy_cancelled()
         import httpx as _hx
         headers = self._cf_auth_headers()
         if not headers:
@@ -2327,6 +2384,28 @@ class GeneratorManager:
         return "", ("This token can see several Cloudflare accounts (" + listing + "). "
                     "Paste the id of the one that holds your domain into the "
                     "'account id' box and deploy again.")
+
+    def _cf_account_options(self, whoami_output: str = "") -> list[dict]:
+        """Accounts the current login can use, for the wizard's picker.
+
+        With a saved credential the REST API lists them; after a browser login
+        only wrangler's `whoami` table is available, so each 32-hex id is read
+        with the account name printed on the same row."""
+        if self._cf_has_auth():
+            try:
+                return [{"id": a["id"], "name": str(a.get("name") or "")}
+                        for a in (self._cf_call("GET", "/accounts").get("result") or [])
+                        if isinstance(a, dict) and a.get("id")]
+            except RuntimeError:
+                pass
+        found: list[dict] = []
+        for line in _clean_output(whoami_output or "").splitlines():
+            match = re.search(r"\b([0-9a-f]{32})\b", line)
+            if not match or any(item["id"] == match.group(1) for item in found):
+                continue
+            name = re.sub(r"[\u2502|\u2503]+", " ", line[:match.start()]).strip()
+            found.append({"id": match.group(1), "name": name})
+        return found
 
     def _worker_name(self) -> str:
         try:
@@ -2470,6 +2549,7 @@ class GeneratorManager:
         targets = [only.strip().lower()] if only else [x for x in doms if x not in done]
         results = []
         for d in targets:
+            self._check_deploy_cancelled()
             if progress:
                 try:
                     progress(f"routing mail for {d} to the worker…")
@@ -2688,8 +2768,15 @@ class GeneratorManager:
                         return {"ok": False, "error": "worker export destination already exists"}
                     out = out.with_name(f"mail-worker-{Path(staging).name.removeprefix('.worker-export-')}")
                 staged.rename(out)
+        except PermissionError:
+            # Typical for an install under Program Files: say where and why,
+            # instead of a raw WinError string.
+            return {"ok": False, "error":
+                    f"Could not write the worker files next to the app ({out.parent}): "
+                    "permission denied. Move the app to a folder you can write to, "
+                    "such as Documents, and run setup again."}
         except OSError as e:
-            return {"ok": False, "error": str(e)}
+            return {"ok": False, "error": f"Could not write the worker files to {out.parent}: {e}"}
         files = sorted(p.name for p in out.rglob('*') if p.is_file())
         return {"ok": True, "path": str(out), "files": files[:40]}
 
@@ -2955,9 +3042,31 @@ class GeneratorManager:
             env["CLOUDFLARE_ACCOUNT_ID"] = account
         return env
 
+    # Every variable wrangler and the REST API read as a Cloudflare login.
+    _CF_ENV_VARS = ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_API_KEY", "CLOUDFLARE_EMAIL",
+                    "CLOUDFLARE_ACCOUNT_ID", "CF_API_TOKEN", "CF_API_KEY",
+                    "CF_EMAIL", "CF_ACCOUNT_ID")
+
     def _full_env(self) -> dict:
+        """os.environ plus our saved Cloudflare credential, with every competing
+        credential variable removed.
+
+        An inherited CLOUDFLARE_API_TOKEN used to survive next to a saved
+        Global API key, so wrangler authenticated as one identity while our
+        REST calls used another. Only strip when we have a credential of our
+        own; an environment-only login stays exactly as the user set it.
+        """
         env = dict(os.environ)
-        env.update(self._cf_env())
+        chosen = self._cf_env()
+        if not (chosen.get("CLOUDFLARE_API_TOKEN") or chosen.get("CLOUDFLARE_API_KEY")):
+            env.update(chosen)
+            return env
+        inherited_account = env.get("CLOUDFLARE_ACCOUNT_ID", "")
+        for name in self._CF_ENV_VARS:
+            env.pop(name, None)
+        env.update(chosen)
+        if inherited_account and "CLOUDFLARE_ACCOUNT_ID" not in chosen:
+            env["CLOUDFLARE_ACCOUNT_ID"] = inherited_account
         return env
 
     def set_cf_credentials(self, token: str = "", account_id: str = "",
@@ -3104,46 +3213,333 @@ class GeneratorManager:
             self._whoami_cache = (time.time(), fields)
             return dict(fields)
 
+    # ---- live setup progress, cancellation and preflight -------------------- #
+    #
+    # Email setup runs for one to two minutes. Without these the dashboard shows
+    # a frozen card, and the only record of what happened arrives after the
+    # failure. The log is a ring buffer the UI polls; `seq` lets it ask for just
+    # the new lines instead of redrawing everything.
+
+    _DEPLOY_LOG_LINES = 400
+
+    # Cloudflare Email Routing delivers through these three hosts. Without them
+    # in DNS the catch-all rule is correct and no mail ever arrives.
+    _CF_MX_HOSTS = ("route1.mx.cloudflare.net", "route2.mx.cloudflare.net",
+                    "route3.mx.cloudflare.net")
+
+    def _deploy_state(self) -> dict:
+        return self.__dict__.setdefault("_deploy_progress", {
+            "running": False, "step": "", "lines": [], "seq": 0,
+            "started": 0.0, "finished": 0.0, "result": None,
+            "cancel": None, "steps": {},
+        })
+
+    def _deploy_state_lock(self) -> threading.RLock:
+        return self.__dict__.setdefault("_deploy_progress_lock", threading.RLock())
+
+    def _check_deploy_cancelled(self) -> None:
+        cancel = self._deploy_state().get("cancel")
+        if cancel is not None and cancel.is_set():
+            raise DeployCancelled("email setup stopped")
+
+    def _deploy_log(self, message: str, step: str = "") -> None:
+        """Record one progress line for the dashboard. Always redacted: wrangler
+        echoes URLs that can carry the inbox secret."""
+        text = str(self._redact_mail_result(str(message))).strip()
+        if not text:
+            return
+        with self._deploy_state_lock():
+            state = self._deploy_state()
+            state["seq"] += 1
+            state["lines"].append({"seq": state["seq"], "text": text[:400],
+                                   "step": step or state["step"]})
+            if len(state["lines"]) > self._DEPLOY_LOG_LINES:
+                del state["lines"][:-self._DEPLOY_LOG_LINES]
+
+    def _deploy_step(self, step: str, status: str, detail: str = "") -> None:
+        """Mark one named stage pending/running/ok/failed so the wizard can
+        offer a retry for just the stage that broke."""
+        with self._deploy_state_lock():
+            state = self._deploy_state()
+            state["step"] = step if status == "running" else state["step"]
+            state["steps"][step] = {
+                "status": status,
+                "detail": str(self._redact_mail_result(str(detail)))[:300],
+            }
+
+    def deploy_progress(self, after: int = 0) -> dict:
+        """Lines newer than `after`, plus the current stage table. Poll target
+        for the setup wizard; safe to call at any time."""
+        with self._deploy_state_lock():
+            state = self._deploy_state()
+            try:
+                since = int(after)
+            except (TypeError, ValueError):
+                since = 0
+            return {
+                "running": bool(state["running"]),
+                "step": state["step"],
+                "seq": state["seq"],
+                "started": state["started"],
+                "finished": state["finished"],
+                "cancelling": bool(state["cancel"] is not None and state["cancel"].is_set()),
+                "steps": {name: dict(info) for name, info in state["steps"].items()},
+                "lines": [dict(line) for line in state["lines"] if line["seq"] > since],
+                "result": state["result"],
+            }
+
+    def cancel_deploy(self) -> dict:
+        """Stop a running setup. The wrangler child is killed by the runner, so
+        a hung login or deploy cannot hold the card hostage for ten minutes."""
+        with self._deploy_state_lock():
+            state = self._deploy_state()
+            if not state["running"] or state["cancel"] is None:
+                return {"ok": False, "error": "no email setup is running"}
+            state["cancel"].set()
+        self._deploy_log("stopping email setup…")
+        return {"ok": True, "cancelling": True}
+
+    def _cf_mx_status(self, zone_id: str, zone: str) -> dict:
+        """Are the Cloudflare Email Routing MX records actually in DNS?
+
+        The catch-all rule can read back perfectly while mail still goes to the
+        old provider, which looks exactly like a broken worker from the signup
+        side. Checked separately so the wizard can say which half is wrong.
+        """
+        try:
+            records = self._cf_call("GET", f"/zones/{zone_id}/dns_records",
+                                    params={"type": "MX", "per_page": 100}).get("result") or []
+        except RuntimeError as exc:
+            return {"ok": None, "error": str(exc)}
+        hosts = {str(r.get("content") or "").strip().rstrip(".").lower()
+                 for r in records if isinstance(r, dict)}
+        missing = [h for h in self._CF_MX_HOSTS if h not in hosts]
+        foreign = sorted(h for h in hosts if not h.endswith(".mx.cloudflare.net"))
+        if not missing and not foreign:
+            return {"ok": True, "hosts": sorted(hosts)}
+        if missing and not hosts:
+            return {"ok": False, "hosts": [], "missing": missing,
+                    "error": f"{zone} has no MX records, so no mail can be delivered. "
+                             "Turn on Email Routing for this domain in Cloudflare, "
+                             "which adds the three required MX records."}
+        if missing:
+            return {"ok": False, "hosts": sorted(hosts), "missing": missing,
+                    "error": f"{zone} is missing the Cloudflare mail servers "
+                             + ", ".join(missing)
+                             + ". Until they exist, verification mail will not reach the inbox."}
+        return {"ok": False, "hosts": sorted(hosts), "foreign": foreign,
+                "error": f"{zone} still delivers mail to " + ", ".join(foreign)
+                         + ". Remove those MX records, or signups will never receive "
+                           "their verification email."}
+
+    def domain_delivery_status(self, domain: str) -> dict:
+        """Everything we can prove about one domain before trusting it: the zone
+        exists and is active, the catch-all points at our worker, and the MX
+        records really route mail to Cloudflare."""
+        d = str(domain or "").strip().lower().lstrip("@")
+        out = {"domain": d, "ok": False, "zone_ok": False, "catch_all_ok": False, "mx": None}
+        if not d:
+            return {**out, "error": "no domain"}
+        if not self._cf_has_auth():
+            return {**out, "error": "save a Cloudflare API token or Global API key first"}
+        try:
+            zone_id, zone, zstatus = self._cf_zone_for(d)
+        except RuntimeError as exc:
+            return {**out, "error": str(exc)}
+        out["zone"] = zone
+        if zstatus and zstatus != "active":
+            return {**out, "zone_status": zstatus,
+                    "error": f"the Cloudflare zone for {zone} is '{zstatus}' — finish the "
+                             "nameserver change at your registrar before mail can work"}
+        out["zone_ok"] = True
+        worker = self._worker_name()
+        try:
+            rule = self._cf_call(
+                "GET", f"/zones/{zone_id}/email/routing/rules/catch_all").get("result") or {}
+        except RuntimeError as exc:
+            return {**out, "error": str(exc)}
+        actions = [a for a in (rule.get("actions") or []) if isinstance(a, dict)]
+        out["catch_all_ok"] = bool(
+            rule.get("enabled") is True
+            and any(a.get("type") == "worker" and worker in (a.get("value") or [])
+                    for a in actions))
+        out["mx"] = self._cf_mx_status(zone_id, zone)
+        if not out["catch_all_ok"]:
+            out["error"] = (f"mail for {zone} is not routed to the verification inbox yet. "
+                            "Run routing for this domain.")
+        elif out["mx"].get("ok") is not True:
+            out["error"] = out["mx"].get("error") or "Could not confirm the domain's MX records. Check Cloudflare access and retry."
+        out["ok"] = bool(out["zone_ok"] and out["catch_all_ok"] and out["mx"].get("ok") is True)
+        return out
+
+    def preflight(self) -> dict:
+        """Fast, read-only answer to "will setup work?", so a typo or a missing
+        permission is caught in seconds instead of two minutes into wrangler."""
+        config = self.mail_config()
+        domains = list(config.get("domains") or [])
+        checks: list[dict] = []
+
+        def add(name, title, status, detail="", fix=""):
+            checks.append({"name": name, "title": title, "status": status,
+                           "detail": detail, "fix": fix})
+
+        if domains:
+            blocked = [d for d in domains if d in set(self.blocked_domains())]
+            bad_tld = [d for d in domains if d.endswith(".ir")]
+            if blocked:
+                add("domains", "Signup domains", "warn",
+                    "z.ai has refused " + ", ".join(blocked),
+                    "Use another domain, or clear the refused list before starting signups.")
+            elif bad_tld:
+                add("domains", "Signup domains", "warn",
+                    ", ".join(bad_tld) + " cannot be used for z.ai signups",
+                    "Add a domain with a different ending.")
+            else:
+                add("domains", "Signup domains", "ok", ", ".join(domains))
+        else:
+            add("domains", "Signup domains", "fail", "No domain saved yet",
+                "Add a domain you already manage in Cloudflare.")
+
+        npx = self._npx()
+        if npx:
+            add("node", "Node.js", "ok", "Found the tools needed to deploy")
+        else:
+            add("node", "Node.js", "warn", "Not installed yet",
+                "Setup installs it automatically. Windows may ask for permission once.")
+
+        if self._cf_has_auth():
+            try:
+                accounts = [a for a in (self._cf_call("GET", "/accounts").get("result") or [])
+                            if isinstance(a, dict) and a.get("id")]
+            except RuntimeError as exc:
+                add("cloudflare", "Cloudflare sign-in", "fail",
+                    f"Cloudflare rejected the saved credential: {exc}",
+                    "Check the token has not expired and carries the listed permissions.")
+                accounts = []
+            else:
+                saved = str(self.mail_cfg.get("cf_account_id") or "")
+                if len(accounts) > 1 and not saved:
+                    add("cloudflare", "Cloudflare sign-in", "warn",
+                        f"This login can see {len(accounts)} accounts",
+                        "Choose which account to use below.")
+                else:
+                    named = next((a.get("name") for a in accounts if a["id"] == saved), "")
+                    add("cloudflare", "Cloudflare sign-in", "ok",
+                        str(named or (accounts[0].get("name") if accounts else "") or "Connected"))
+            account_options = [{"id": a["id"], "name": str(a.get("name") or "")}
+                               for a in accounts]
+        else:
+            account_options = []
+            if _is_headless():
+                add("cloudflare", "Cloudflare sign-in", "fail",
+                    "No API token saved, and this machine has no browser",
+                    "Create an API token in Cloudflare and paste it below.")
+            else:
+                add("cloudflare", "Cloudflare sign-in", "warn",
+                    "No API token saved",
+                    "Setup will open Cloudflare in your browser once, or you can paste a token.")
+
+        if config.get("inbox_url"):
+            add("inbox", "Verification inbox",
+                "ok" if config.get("inbox_ok") else "warn",
+                config.get("inbox_url") if config.get("inbox_ok")
+                else "Built, but its last check did not answer",
+                "" if config.get("inbox_ok") else "Run the inbox test again.")
+        else:
+            add("inbox", "Verification inbox", "pending", "Not built yet",
+                "Setup creates it for you.")
+
+        order = {"fail": 0, "warn": 1, "pending": 2, "ok": 3}
+        worst = min((order.get(c["status"], 3) for c in checks), default=3)
+        return {"ok": worst > 0, "blocking": worst == 0, "checks": checks,
+                "accounts": account_options, "config": config}
+
     def deploy_worker(self, progress=None, cf_token: str = "",
                       cf_account_id: str = "", cf_global_key: str = "",
                       cf_email: str = "") -> dict:
-        """One-click deploy: export files, ensure Node (auto-install if
-        missing), wrangler login (browser only if needed), create KV namespace
-        + patch wrangler.toml, deploy, set INBOX_SECRET, return the worker URL.
-        `progress` gets human strings."""
-        # one deploy at a time: two tabs (or a double-click) racing wrangler
-        # interleaved wrangler.toml writes and double KV creation
+        """Build the inbox, stream progress, route domains and record every
+        stage independently so a partial success is never presented as zero."""
         self.__dict__.setdefault("_deploy_lock", threading.Lock())
         if not self._deploy_lock.acquire(blocking=False):
-            return {"ok": False,
-                    "error": "a deploy is already running — wait for it to finish"}
+            return {"ok": False, "busy": True,
+                    "error": "Email setup is already running. Follow its progress below."}
         mail_lock = self._mail_config_lock()
         if not mail_lock.acquire(blocking=False):
             self._deploy_lock.release()
-            return {"ok": False, "error": "email configuration is busy; retry shortly"}
+            return {"ok": False, "busy": True,
+                    "error": "Email settings are being updated. Wait a moment and retry."}
+
+        cancel = threading.Event()
+        with self._deploy_state_lock():
+            state = self._deploy_state()
+            state.update({"running": True, "step": "credentials", "lines": [],
+                          "seq": 0, "started": time.time(), "finished": 0.0,
+                          "result": None, "cancel": cancel, "steps": {}})
+
+        def report(message: str) -> None:
+            self._deploy_log(message)
+            if progress:
+                try:
+                    progress(message)
+                except Exception:
+                    pass
+
+        result = None
         try:
+            self._deploy_step("credentials", "running")
             self.mail_cfg["inbox_ok"] = False
             self._save_mail_config()
             bad = self.set_cf_credentials(cf_token, cf_account_id, cf_global_key, cf_email)
             if bad:
-                return {"ok": False, "error": "Cloudflare credentials could not be configured; check the token/account settings"}
-            res = self._deploy_worker_locked(progress)
-            # the worker exists now: wire Cloudflare's catch-all to it as well
-            if res.get("ok") and self._cf_has_auth() \
-                    and self.mail_cfg.get("domains"):
-                res["routing"] = self.auto_route_all(progress)
+                self._deploy_step("credentials", "failed", bad)
+                result = {"ok": False, "stage": "credentials", "error": bad}
+                return result
+            self._deploy_step("credentials", "ok", "Cloudflare access configured")
+
+            # The cancel event is read from the deploy state inside.
+            result = self._deploy_worker_locked(report)
+            self._check_deploy_cancelled()
+            if result.get("ok") and self._cf_has_auth() and self.mail_cfg.get("domains"):
+                self._deploy_step("routing", "running")
+                routing = self.auto_route_all(report)
+                self._check_deploy_cancelled()
+                result["routing"] = routing
+                failed = [item for item in routing if not item.get("ok")]
+                if failed:
+                    self._deploy_step("routing", "failed",
+                                      failed[0].get("error", "Routing needs attention"))
+                else:
+                    self._deploy_step("routing", "ok", "Domain mail routing configured")
+
             config = self.mail_config()
-            res["inbox_ok"] = config.get("inbox_ok") is True
-            res["routing_ok"] = config.get("routing_in_use_done") is True
-            res["ready"] = res["inbox_ok"] and res["routing_ok"]
-            res["config"] = config
-            return self._redact_mail_result(res)
+            result["inbox_ok"] = config.get("inbox_ok") is True
+            result["routing_ok"] = config.get("routing_in_use_done") is True
+            result["ready"] = result["inbox_ok"] and result["routing_ok"]
+            result["config"] = config
+            # "steps" is the API's log-line list; the stage table rides separately.
+            result["stages"] = self.deploy_progress().get("steps", {})
+            result = self._redact_mail_result(result)
+            return result
+        except DeployCancelled:
+            self._deploy_step(self._deploy_state().get("step") or "deploy", "cancelled",
+                              "Stopped by the user")
+            result = {"ok": False, "cancelled": True,
+                      "error": "Email setup was stopped. Completed steps were kept."}
+            return result
         except Exception as exc:
-            # Exceptions may contain a request URL with its secret query parameter.
-            return {"ok": False, "error": f"worker deployment failed ({type(exc).__name__}); "
-                    "check the deployment configuration and retry"}
+            current = self._deploy_state().get("step") or "deploy"
+            self._deploy_step(current, "failed", type(exc).__name__)
+            result = {"ok": False, "stage": current,
+                      "error": f"Email setup failed during {current} ({type(exc).__name__}). Retry this step."}
+            return result
         finally:
-            self._whoami_cache = None        # login state may have just changed
+            self._whoami_cache = None
+            with self._deploy_state_lock():
+                state = self._deploy_state()
+                state["running"] = False
+                state["finished"] = time.time()
+                state["result"] = self._redact_mail_result(result) if result else None
+                state["cancel"] = None
             mail_lock.release()
             self._deploy_lock.release()
 
@@ -3298,7 +3694,14 @@ class GeneratorManager:
         for label, args, timeout in self._LOGIN_ATTEMPTS:
             say(f"Cloudflare login — {label}…")
             try:
-                r = run(wrangler_argv(npx, *args), timeout=timeout)
+                # Streamed: the device flow prints a URL and a one-time code
+                # that are only useful while it waits. Captured silently, the
+                # fallback could never be completed when the browser callback
+                # does not work.
+                try:
+                    r = run(wrangler_argv(npx, *args), timeout=timeout, stream=True)
+                except TypeError:
+                    r = run(wrangler_argv(npx, *args), timeout=timeout)
                 text = _clean_output((r.stdout or "") + (r.stderr or ""))
             except subprocess.TimeoutExpired:
                 text = "timed out waiting for the browser"
@@ -3325,7 +3728,7 @@ class GeneratorManager:
                        "wrangler login --device` in a terminal (or set "
                        "CLOUDFLARE_API_TOKEN) and retry.")
 
-    def _deploy_worker_locked(self, progress=None) -> dict:
+    def _deploy_worker_locked(self, progress=None, cancel=None) -> dict:
         import re as _re
 
         def say(msg):
@@ -3337,21 +3740,39 @@ class GeneratorManager:
                 except Exception:
                     pass
 
-        tools = self._ensure_node(progress)
+        def stage_failed(stage, res):
+            self._deploy_step(stage, "failed", res.get("error", ""))
+            return {**res, "stage": stage}
+
+        if cancel is None:
+            cancel = self._deploy_state().get("cancel")
+
+        self._deploy_step("node", "running")
+        tools = self._ensure_node(say)
         if not tools["ok"]:
-            return tools
+            return stage_failed("node", tools)
+        self._deploy_step("node", "ok", "Node.js ready")
         npx = tools["npx"]
+        if cancel is not None and cancel.is_set():
+            raise DeployCancelled("email setup stopped")
         exp = self.export_worker()
         if not exp.get("ok"):
-            return exp
+            return stage_failed("node", exp)
         wdir = Path(exp["path"])
         say("worker files exported")
 
-        def run(args, timeout=300, env_extra=None):
+        def run(args, timeout=300, env_extra=None, stream=False):
             env = self._full_env()
             if env_extra:
                 env.update({k: v for k, v in env_extra.items() if v})
-            return _run_capture(args, cwd=str(wdir), timeout=timeout, env=env)
+            # Only pass the new keywords when used, so older runners and test
+            # doubles with the original signature keep working.
+            extra = {}
+            if cancel is not None:
+                extra["cancel"] = cancel
+            if stream:
+                extra["on_line"] = say
+            return _run_capture(args, cwd=str(wdir), timeout=timeout, env=env, **extra)
 
         # Multi-account Cloudflare logins: wrangler cannot pick an account in
         # non-interactive mode (our capture_output pipes make it non-TTY) and
@@ -3388,10 +3809,14 @@ class GeneratorManager:
             return ""
 
         # with an API token, settle the account through the REST API up front
+        self._deploy_step("cloudflare", "running")
         if not account_id and self._cf_has_auth():
             account_id, why = self._cf_pick_account()
             if why:
-                return {"ok": False, "error": why}
+                accounts = self._cf_account_options()
+                self._deploy_step("cloudflare", "failed", why)
+                return {"ok": False, "stage": "cloudflare", "error": why,
+                        "accounts": accounts, "needs_account": True}
             if account_id:
                 say(f"using Cloudflare account {account_id[:8]}…")
                 self.mail_cfg["cf_account_id"] = account_id
@@ -3402,36 +3827,36 @@ class GeneratorManager:
             r = run(wrangler_argv(npx, "whoami"), timeout=90,
                     env_extra={"CLOUDFLARE_ACCOUNT_ID": account_id} if account_id else None)
         except subprocess.TimeoutExpired:
-            return {"ok": False, "error": "Wrangler authentication check timed out. Check connectivity to Cloudflare and retry."}
+            return stage_failed("cloudflare", {"ok": False, "error":
+                "The Cloudflare sign-in check timed out. Check this machine's "
+                "internet connection and try again."})
         except OSError as exc:
-            return {"ok": False, "error": self._redact_mail_result(
-                f"Could not launch Wrangler for the authentication check: {type(exc).__name__}: {exc}")}
+            return stage_failed("cloudflare", {"ok": False, "error": self._redact_mail_result(
+                f"Could not launch Wrangler, the Cloudflare tool: {type(exc).__name__}: {exc}")})
         out = _clean_output((r.stdout or "") + (r.stderr or ""))
         unauthenticated = any(message in out.lower() for message in ("not authenticated", "not logged in"))
         if r.returncode != 0 and not unauthenticated:
-            return {"ok": False, "error": self._redact_mail_result(
-                f"Wrangler authentication check failed (exit {r.returncode}): {_error_line(out)}")}
+            return stage_failed("cloudflare", {"ok": False, "error": self._redact_mail_result(
+                f"The Cloudflare sign-in check failed (exit {r.returncode}): {_error_line(out)}")})
         if "You are logged in" not in out:
             if self._cf_has_auth():
-                return {"ok": False, "error": self._redact_mail_result(
-                    "Wrangler could not authenticate with the configured Cloudflare credentials: " + _error_line(out))}
+                return stage_failed("cloudflare", {"ok": False, "error": self._redact_mail_result(
+                    "Cloudflare did not accept the configured Cloudflare credentials: " + _error_line(out))})
             if not unauthenticated:
-                return {"ok": False, "error": self._redact_mail_result(
-                    "Wrangler authentication check returned an unexpected response: " + _error_line(out))}
+                return stage_failed("cloudflare", {"ok": False, "error": self._redact_mail_result(
+                    "The Cloudflare sign-in check returned an unexpected response: " + _error_line(out))})
         if "You are logged in" not in out and _is_headless():
             # a browser login would hang for ~14 minutes on a server with no
             # display (and its localhost callback is unreachable anyway)
-            return {"ok": False,
-                    "error": "This server has no browser, so the Cloudflare login "
-                             "cannot open. Create an API token (Cloudflare → My "
-                             "Profile → API Tokens → Create Token → Create Custom Token; "
-                             "the exact permissions are listed in the dashboard), paste it in the token "
-                             "box above and deploy again."}
+            return stage_failed("cloudflare", {"ok": False, "needs_token": True,
+                    "error": "This machine has no browser, so the Cloudflare sign-in "
+                             "window cannot open. Create an API token in Cloudflare and "
+                             "paste it into the Cloudflare access step."})
         if "You are logged in" not in out:
-            say("opening browser for Cloudflare login (one time)…")
+            say("signing in to Cloudflare in your browser (one time)…")
             logged_in, out = self._wrangler_login(run, npx, say)
             if not logged_in:
-                return {"ok": False, "error": out}
+                return stage_failed("cloudflare", {"ok": False, "error": out})
 
         # pin the account for every subsequent wrangler call when the login
         # has more than one account (non-interactive selection is impossible)
@@ -3442,15 +3867,15 @@ class GeneratorManager:
         wrangler_env = {"WRANGLER_SEND_METRICS": "false",
                         **({"CLOUDFLARE_ACCOUNT_ID": account_id} if account_id else {})}
         if "More than one account" in out and not account_id:
-            return {"ok": False,
-                    "error": "Your Cloudflare login has multiple accounts and "
-                             "wrangler cannot pick one non-interactively. Set "
-                             "CLOUDFLARE_ACCOUNT_ID in the environment (or "
-                             "log out with `npx wrangler logout` and log into "
-                             "the single account you want) and retry."}
+            return stage_failed("cloudflare", {"ok": False, "needs_account": True,
+                    "accounts": self._cf_account_options(out),
+                    "error": "This Cloudflare sign-in can see more than one account. "
+                             "Choose which one to use, then run setup again."})
+        self._deploy_step("cloudflare", "ok",
+                          f"Account {account_id[:8]}…" if account_id else "Signed in")
 
-        # 2) KV namespace: REUSE an existing one titled MAIL (idempotent),
-        #    else create it; always write the resolved id back into wrangler.toml
+        # 2) KV namespace
+        self._deploy_step("kv", "running")
         toml_path = wdir / "wrangler.toml"
         toml_src = toml_path.read_text(encoding="utf-8")
 
@@ -3459,7 +3884,6 @@ class GeneratorManager:
             say("found existing KV namespace 'MAIL' — reusing it")
 
         if not kv_id:
-            # maybe the id already in wrangler.toml is real (not the placeholder)
             m = _re.search(r'id\s*=\s*"([0-9a-f]{32})"', toml_src)
             cand = m.group(1) if m else ""
             if cand and set(cand) != {"0"}:
@@ -3480,56 +3904,61 @@ class GeneratorManager:
             if m:
                 kv_id = m.group(1)
             else:
-                # created concurrently / output unparsed — re-list and recover
                 kv_id = kv_id_for_title("MAIL")
             if not kv_id:
-                return {"ok": False,
-                        "error": "KV namespace creation failed: " + _tail(out)}
+                return stage_failed("kv", {"ok": False,
+                        "error": "KV namespace creation failed: " + _tail(out)})
 
         toml_src = _re.sub(r'(id\s*=\s*)"[^"]*"', r'\1"%s"' % kv_id,
                            toml_src, count=1)
         toml_path.write_text(toml_src, encoding="utf-8")
+        self._deploy_step("kv", "ok", kv_id[:8] + "…")
 
-        # 3) deploy
+        # 3) deploy — stream output live so the device-login code, URL and
+        #    any error appear in the wizard's log panel as they happen.
+        self._deploy_step("deploy", "running")
         say("deploying worker…")
-        r = run(wrangler_argv(npx, "deploy"), timeout=600, env_extra=wrangler_env)
+        r = run(wrangler_argv(npx, "deploy"), timeout=600,
+                env_extra=wrangler_env, stream=True)
         out = _clean_output((r.stdout or "") + (r.stderr or ""))
         if r.returncode != 0:
-            # a FAILED deploy can still print a workers.dev URL (wrangler
-            # prints the route in several error paths) — the URL alone must
-            # never turn a failed deploy into a success
-            return {"ok": False, "error": "deploy failed: " + _tail(out)}
+            return stage_failed("deploy", {"ok": False,
+                    "error": "Worker deploy failed: " + _tail(out)})
         name_match = _re.search(r'^\s*name\s*=\s*"([^"]+)"', toml_src, _re.M)
         try:
             base_url = self._production_worker_url(out, name_match.group(1) if name_match else "")
         except ValueError:
-            return {"ok": False, "error": "worker deployed, but production URL is ambiguous; "
-                    "check the worker's production workers.dev route before retrying"}
+            return stage_failed("deploy", {"ok": False,
+                    "error": "Worker deployed, but two different workers.dev URLs "
+                             "appeared in the output. Check which one is correct in "
+                             "Cloudflare and paste the /inbox URL below."})
         if not base_url:
-            # deployed fine but the account has no workers.dev route enabled
             low = out.lower()
             if "workers.dev" in low and ("disabled" in low or "not enabled" in low
                                          or "enable" in low):
-                return {"ok": False, "error":
-                        "worker deployed, but this account has workers.dev "
-                        "disabled — enable it in the Cloudflare dashboard "
-                        "(Workers → your worker → Settings → Domains & Routes) "
-                        "or paste the worker's /inbox URL below manually"}
-            return {"ok": False,
-                    "error": "deployed but could not read the workers.dev URL "
-                             "from wrangler output — paste the worker's /inbox "
-                             "URL into the field below and press Save manually. "
-                              "Preview URLs are not accepted."}
+                return stage_failed("deploy", {"ok": False,
+                        "error": "Worker deployed, but workers.dev is disabled on "
+                                 "this account. Enable it in Cloudflare (Workers → "
+                                 "your worker → Settings → Domains & Routes), or "
+                                 "paste the /inbox URL into the manual field below."})
+            return stage_failed("deploy", {"ok": False,
+                    "error": "Worker deployed but we could not read the workers.dev "
+                             "URL from the output. Paste the worker's /inbox URL "
+                             "into the manual field below (preview URLs are not accepted)."})
+        self._deploy_step("deploy", "ok", base_url)
         say("deployed at " + base_url)
 
-        # 4) INBOX_SECRET: use the configured one, or generate and store it
+        # 4) INBOX_SECRET
+        if cancel is not None and cancel.is_set():
+            raise DeployCancelled("email setup stopped")
+        self._deploy_step("secret", "running")
         secret = self.mail_cfg.get("inbox_secret") or ""
         if not secret:
             import secrets as _secrets
             secret = _secrets.token_urlsafe(24)
             self.mail_cfg["inbox_secret"] = secret
             self._save_mail_config()
-        say("uploading INBOX_SECRET…")
+        say("uploading inbox secret…")
         _secret_env = self._full_env()
         _secret_env.update(wrangler_env)
         proc = None
@@ -3541,8 +3970,28 @@ class GeneratorManager:
                 errors="replace", shell=False, env=external_process_env(_secret_env),
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 **({"start_new_session": True} if os.name != "nt" else {}))
-            # EOF terminates piped input; do not alter the configured value.
-            proc.communicate(input=secret, timeout=180)
+            deadline = time.monotonic() + 180
+            pending_input = secret
+            while True:
+                if cancel is not None and cancel.is_set():
+                    raise DeployCancelled("email setup stopped")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(proc.args, 180)
+                try:
+                    proc.communicate(input=pending_input, timeout=min(0.5, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    # communicate() resumes the same buffered input after a timeout.
+                    pending_input = None
+        except DeployCancelled:
+            if proc is not None:
+                _kill_process_tree(proc)
+                try:
+                    proc.communicate(timeout=5)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            raise
         except (OSError, subprocess.TimeoutExpired):
             if proc is not None:
                 _kill_tree(proc)
@@ -3550,30 +3999,44 @@ class GeneratorManager:
                     proc.communicate(timeout=5)
                 except (OSError, subprocess.TimeoutExpired):
                     pass
-            return {"ok": False, "error": "worker deployed but secret upload could not complete; retry deployment"}
-        # Wrangler's exit status is its command contract, not localized prose.
+            return stage_failed("secret", {"ok": False,
+                    "inbox_url": base_url + "/inbox", "worker_url": base_url,
+                    "error": "Worker deployed, but the secret upload timed out. "
+                             "Run setup again — the worker will be reused."})
+        if cancel is not None and cancel.is_set():
+            raise DeployCancelled("email setup stopped")
         if proc.returncode != 0:
-            return {"ok": False, "inbox_url": base_url + "/inbox",
+            return stage_failed("secret", {"ok": False,
+                    "inbox_url": base_url + "/inbox", "worker_url": base_url,
                     "secret_generated": True,
-                    "error": "worker deployed but the secret upload failed; check API token permissions and retry deployment"}
+                    "error": "Worker deployed, but the secret upload failed. "
+                             "Check the API token has Workers Secrets Write permission "
+                             "and run setup again."})
+        self._deploy_step("secret", "ok")
 
-        # 5) persist the URL and smoke-test
+        # 5) smoke-test inbox
+        self._deploy_step("inbox", "running")
         self.mail_cfg["inbox_url"] = base_url + "/inbox"
         self.mail_cfg["deployed_worker_dir"] = wdir.name
         self._save_mail_config()
         say("testing inbox…")
+        if cancel is not None and cancel.is_set():
+            raise DeployCancelled("email setup stopped")
         test = self._verify_inbox(base_url + "/inbox", secret)
-        # remember the result so the wizard can mark step 3 done (persisted)
+        if cancel is not None and cancel.is_set():
+            raise DeployCancelled("email setup stopped")
         self.mark_inbox_verified(bool(test.get("ok")))
         if not test.get("ok"):
-            # Deploy + secret succeeded but the inbox smoke test failed:
-            # report failure so the user fixes it NOW instead of every
-            # signup silently polling a dead/misrouted URL for 90 s.
-            return {"ok": False, "inbox_url": self.mail_cfg["inbox_url"],
+            self._deploy_step("inbox", "failed",
+                              str(test.get("error") or f"HTTP {test.get('status', '?')}"))
+            return {"ok": False, "stage": "inbox",
+                    "inbox_url": self.mail_cfg["inbox_url"],
                     "worker_url": base_url, "kv_id": kv_id,
                     "secret_generated": True, "test": test,
-                    "error": "worker deployed but the inbox test failed: "
+                    "error": "Worker deployed and secret uploaded, but the inbox "
+                             "did not answer: "
                              + str(test.get("error") or f"HTTP {test.get('status', '?')}")}
+        self._deploy_step("inbox", "ok")
         return {"ok": True, "inbox_url": self.mail_cfg["inbox_url"],
                 "worker_url": base_url, "kv_id": kv_id,
                 "secret_generated": True, "test": test}
