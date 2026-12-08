@@ -63,6 +63,14 @@ async def chat_completions(
     if body.get('model') is not None and not isinstance(body['model'], str):
         return _error_response(400, 'invalid_request_error', 'model must be a string')
 
+    n = body.get('n')
+    if n is not None and (type(n) is not int or n != 1):
+        return _error_response(400, 'invalid_request_error', 'only n=1 is supported')
+    if body.get('logprobs') is not None and body['logprobs'] is not False:
+        return _error_response(400, 'invalid_request_error', 'logprobs is not supported')
+    if body.get('top_logprobs') is not None:
+        return _error_response(400, 'invalid_request_error', 'top_logprobs is not supported')
+
     # Reject an empty message list up front. Forwarding it makes the upstream
     # answer 200 with an SSE error frame (captured: stream_initialization_failed
     # "At least one message is required"), which is a confusing way to learn that

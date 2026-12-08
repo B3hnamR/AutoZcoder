@@ -436,7 +436,9 @@ async def test_native_completion_rejects_bare_error_after_message_start(terminat
         await asyncio.wait_for(service.complete({'messages': [{'role': 'user', 'content': 'hi'}]},
                                                 model=MODEL, dialect='anthropic'), 2)
     assert failure.value.status == 529 and failure.value.code == '1305'
-    assert len(service.client.calls) == 1 and records[-1][3] == 529
+    # Buffered completions have sent nothing yet, so an overload is retried once;
+    # when no replacement stream can open, the original overload is reported.
+    assert len(service.client.calls) == 2 and records[-1][3] == 529
     account = await service.pool.find('one')
     assert account.state is AccountState.READY and account.in_flight == 0
 

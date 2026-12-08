@@ -301,16 +301,20 @@ class MessageAccumulator:
 
 class OpenAITranslator:
     """Track Anthropic block indices separately from OpenAI tool-call indices."""
-    def __init__(self, model: str):
+    def __init__(self, model: str, *, include_usage: bool = False):
         self.model, self.id = model, 'chatcmpl-' + uuid.uuid4().hex[:24]
         self.created = int(time.time())
         self.tools = {}
         self.empty_tool_inputs = set()
         self.usage = {}
+        self.include_usage = include_usage
 
     def chunk(self, delta, finish=None):
-        return {'id': self.id, 'object': 'chat.completion.chunk', 'created': self.created,
-                'model': self.model, 'choices': [{'index': 0, 'delta': delta, 'finish_reason': finish}]}
+        chunk = {'id': self.id, 'object': 'chat.completion.chunk', 'created': self.created,
+                 'model': self.model, 'choices': [{'index': 0, 'delta': delta, 'finish_reason': finish}]}
+        if self.include_usage:
+            chunk['usage'] = None
+        return chunk
 
     def feed(self, event):
         kind = event.get('type')
@@ -355,7 +359,7 @@ class OpenAITranslator:
             finish = {'end_turn': 'stop', 'stop_sequence': 'stop', 'max_tokens': 'length',
                       'tool_use': 'tool_calls', 'refusal': 'content_filter'}.get(stop, 'stop')
             return [self.chunk({}, finish)] if stop else []
-        if kind == 'message_stop':
+        if kind == 'message_stop' and self.include_usage:
             chunk = self.chunk({})
             chunk['choices'] = []
             chunk['usage'] = usage_openai(self.usage)
