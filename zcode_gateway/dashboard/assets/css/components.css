@@ -150,9 +150,62 @@
 .mail-credentials-body { padding: var(--s-3) 0 var(--s-4); }
 .mail-setup .row { flex-wrap: wrap; }
 .mail-setup .btn { min-height: 34px; }
+
+/* Four-step wizard: one numbered step per decision, in the order they happen. */
+.mail-step {
+  display: grid; gap: var(--s-4);
+  padding: var(--s-5);
+  border: 1px solid var(--border); border-radius: var(--r-md);
+  background: var(--surface);
+  min-width: 0;
+}
+.mail-step__head { display: flex; align-items: flex-start; gap: var(--s-4); flex-wrap: wrap; }
+.mail-step__heading { flex: 1 1 14rem; min-width: 0; display: grid; gap: var(--s-1); }
+.mail-step__num {
+  width: 24px; height: 24px; flex: none;
+  display: grid; place-items: center;
+  border-radius: var(--r-full);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--fg-muted);
+  font-size: var(--text-xs); font-weight: var(--weight-semibold);
+}
+.mail-step__num.is-done { background: var(--ok-bg); border-color: var(--ok-border); color: var(--ok); }
+.mail-step__body { min-width: 0; }
+
+/* Live setup: which stage is running, and the tool output as it arrives. */
+.mail-stages { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-2); }
+.mail-stage {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--s-3);
+  padding: var(--s-2) 0;
+}
+.mail-stage + .mail-stage { border-top: 1px solid var(--border-subtle); }
+.mail-stage__name { min-width: 10rem; font-size: var(--text-sm); }
+.mail-stage__detail { min-width: 0; overflow-wrap: anywhere; }
+.mail-log {
+  margin: 0; padding: var(--s-3);
+  max-height: 15rem; overflow: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  background: var(--bg-sunken); border-radius: var(--r-md);
+  font-size: var(--text-xs); line-height: 1.6;
+}
+.mail-log:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+
+/* Preflight: every blocking reason stated before the slow work starts. */
+.mail-check-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-3); }
+.mail-check { display: flex; align-items: flex-start; gap: var(--s-4); }
+.mail-check__body { display: grid; gap: var(--s-1); min-width: 0; overflow-wrap: anywhere; }
+.mail-preflight {
+  padding: var(--s-4);
+  border: 1px solid var(--border); border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+.mail-stages[hidden], .mail-log[hidden], .mail-preflight[hidden] { display: none; }
+
 @media (max-width: 600px) {
   .mail-setup .btn, .mail-credentials > summary { min-height: 44px; }
   .mail-actions > .btn { width: 100%; }
+  .mail-stage__name { min-width: 0; flex: 1 0 100%; }
 }
 .auto-log-controls[hidden], .auto-log[hidden], .auto-counts[hidden] { display: none; }
 .auto-progress { margin: 0; font-weight: var(--weight-semibold); overflow-wrap: anywhere; }

@@ -29,6 +29,10 @@ def dashboard():
             "/admin/dash/relays": {"relays": [], "settings": {}},
             "/admin/dash/generator/proxies": {"stats": {}, "lines": []},
             "/admin/dash/generator/mail": {},
+            "/admin/dash/generator/mail/deploy-progress": {"running": False, "seq": 0, "lines": [], "steps": {}},
+            "/admin/dash/generator/mail/preflight": {"ok": True, "checks": [], "accounts": []},
+            "/admin/dash/generator/mail/delivery": {"ok": True},
+            "/admin/dash/generator/mail/deploy-cancel": {"ok": True},
             "/admin/dash/generator/status": {"options": {}, "workers": [], "claims": []},
             "/admin/dash/generator/auto": {"config": {}, "status": {"state": "idle"}},
             "/admin/dash/generator/options": {"ok": True},
@@ -916,7 +920,7 @@ def test_ready_email_setup_puts_domains_first_and_collapses_saved_credentials(da
     }
     mount(page, "generator/mail")
     assert page.get_by_role("region", name="Verification inbox").get_by_text("Email ready").is_visible()
-    saved = page.get_by_role("region", name="Saved signup domains")
+    saved = page.get_by_role("region", name="Step 4, mail delivery")
     assert saved.get_by_text(domain, exact=True).is_visible()
     assert saved.get_by_text("Used for signups").is_visible()
     assert not page.get_by_label("Cloudflare account email").is_visible()
@@ -926,6 +930,62 @@ def test_ready_email_setup_puts_domains_first_and_collapses_saved_credentials(da
     assert page.get_by_label("Cloudflare account email").input_value() == "operator@example.ir"
     assert not page.locator("#mail-domain-warning").inner_text()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+@pytest.mark.parametrize("failure", ["mx", "routing", "network"])
+def test_failed_delivery_blocks_readiness_until_recheck_passes(dashboard, width, failure):
+    page, overrides, defaults, _ = dashboard
+    page.set_viewport_size({"width": width, "height": 844})
+    domain = "mail.example.com"
+    defaults["/admin/dash/generator/mail"] = {
+        "domains": [domain], "active": domain, "domains_in_use": [domain],
+        "routing_done": [domain], "routing_in_use_done": True, "ready": True,
+        "inbox_url": "https://worker.example/inbox", "inbox_secret_set": True,
+        "inbox_ok": True,
+    }
+    delivery_path = "/admin/dash/generator/mail/delivery"
+    if failure == "network":
+        overrides[delivery_path] = lambda route: route.fulfill(status=503)
+    else:
+        defaults[delivery_path] = {"ok": False, "error": "Delivery check failed",
+                                   "catch_all_ok": failure != "routing",
+                                   "mx": {"ok": failure != "mx"}}
+    mount(page, "generator/mail")
+    status = page.get_by_role("region", name="Verification inbox")
+    saved = page.get_by_role("region", name="Step 4, mail delivery")
+    assert status.get_by_text("Email ready", exact=True).is_visible()
+    saved.get_by_role("button", name="Check delivery").click()
+    status.get_by_text("Mail delivery needs attention", exact=True).wait_for()
+    assert saved.locator(".mail-step__head").get_by_text("Needs attention", exact=True).is_visible()
+    assert not status.get_by_text("Email ready", exact=True).count()
+    page.evaluate("view.refresh()")
+    assert status.get_by_text("Mail delivery needs attention", exact=True).is_visible()
+    overrides.pop(delivery_path, None)
+    defaults[delivery_path] = {"ok": True}
+    saved.get_by_role("button", name="Check delivery").click()
+    status.get_by_text("Email ready", exact=True).wait_for()
+    assert saved.locator(".mail-step__head").get_by_text("Done", exact=True).is_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_delivery_failure_for_unused_domain_keeps_active_domain_ready(dashboard):
+    page, _, defaults, _ = dashboard
+    active, unused = "active.example.com", "unused.example.com"
+    defaults["/admin/dash/generator/mail"] = {
+        "domains": [active, unused], "active": active, "domains_in_use": [active],
+        "routing_done": [active, unused], "routing_in_use_done": True, "ready": True,
+        "inbox_url": "https://worker.example/inbox", "inbox_secret_set": True,
+        "inbox_ok": True,
+    }
+    defaults["/admin/dash/generator/mail/delivery"] = {"ok": False, "error": "Unused domain missing MX"}
+    mount(page, "generator/mail")
+    saved = page.get_by_role("region", name="Step 4, mail delivery")
+    row = saved.locator(".stack--tight").filter(has=page.get_by_text(unused, exact=True)).last
+    row.get_by_role("button", name="Check delivery").click()
+    saved.get_by_text("Unused domain missing MX", exact=True).wait_for()
+    assert page.get_by_role("region", name="Verification inbox").get_by_text("Email ready", exact=True).is_visible()
+    assert saved.locator(".mail-step__head").get_by_text("Done", exact=True).is_visible()
 
 
 @pytest.mark.parametrize("width", [375, 1280])
@@ -944,7 +1004,7 @@ def test_mail_rotation_can_be_turned_off_with_one_domain_left(dashboard, width):
 
     overrides[path] = mail
     mount(page, "generator/mail")
-    saved = page.get_by_role("region", name="Saved signup domains")
+    saved = page.get_by_role("region", name="Step 4, mail delivery")
     rotate = saved.get_by_role("checkbox", name="Rotate signup domains")
     assert rotate.is_checked()
     assert saved.get_by_text("Only one domain is routed", exact=False).is_visible()
