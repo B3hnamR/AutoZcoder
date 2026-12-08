@@ -187,12 +187,7 @@ def build_body(payload: dict, default_max_tokens=128000, model_caps=None,
                                       'input_schema': fn.get('parameters') or {'type': 'object'}})
             choice = payload.get('tool_choice')
             if choice is None:
-                # explicit JSON null (or absent) — let the upstream default.
-                # The old code skipped setting the key entirely and the
-                # parallel_tool_calls branch below then crashed on KeyError.
-                body['tool_choice'] = {'type': 'auto'} if payload.get('parallel_tool_calls') is False else None
-                if body['tool_choice'] is None:
-                    body.pop('tool_choice', None)
+                body['tool_choice'] = {'type': 'auto'}
             elif isinstance(choice, str):
                 if choice == 'none':
                     # Handled after conversion, including history without definitions.
@@ -220,6 +215,8 @@ def build_body(payload: dict, default_max_tokens=128000, model_caps=None,
             raise ValueError('tool_choice none with tool history is not supported by the captured ZCode API')
         body.pop('tools', None)
         body.pop('tool_choice', None)
+    elif body.get('tools') and body.get('tool_choice') is None:
+        body['tool_choice'] = {'type': 'auto'}
     limit = body.get('max_tokens')
     if limit is None:
         limit = payload.get('max_tokens')

@@ -108,6 +108,40 @@ def test_zcode_headers():
 def test_multiline_sse():
     assert iter_sse_events('event: ping\r\ndata: {\r\ndata: "type":"ping"\r\ndata: }\r\n\r\n')==[{'type':'ping'}]
 
+
+@pytest.mark.parametrize('model,with_thinking', [('GLM-5.4', False), ('GLM-5.3-Flash', True)])
+def test_desktop_420_stream_shape(model, with_thinking):
+    events = sample_events()
+    events[0]['message']['model'] = model
+    if not with_thinking:
+        events = [events[0], *events[5:]]
+        for event in events:
+            if 'index' in event:
+                event['index'] = 0
+    events.insert(1, {'type': 'ping'})
+    events[-2]['usage'] = {
+        'input_tokens': 4, 'output_tokens': 2, 'cache_read_input_tokens': 8,
+        'server_tool_use': {'web_search_requests': 0}, 'service_tier': 'standard',
+    }
+    native = MessageAccumulator()
+    translator = OpenAITranslator(model, include_usage=True)
+    chunks = []
+    for event in iter_sse_events(b''.join(map(frame, events)).decode()):
+        native.feed(event)
+        chunks.extend(translator.feed(event))
+    result = native.finish()
+    assert native.stopped and result['stop_reason'] == 'end_turn'
+    assert result['content'][-1]['text'] == 'hello'
+    assert result['usage']['server_tool_use'] == {'web_search_requests': 0}
+    deltas = [choice['delta'] for chunk in chunks for choice in chunk['choices']]
+    assert ''.join(delta.get('content', '') for delta in deltas) == 'hello'
+    assert any('reasoning_content' in delta for delta in deltas) is with_thinking
+    if with_thinking:
+        assert result['content'][0]['signature'] == 'opaque_signature'
+    assert chunks[-2]['choices'][0]['finish_reason'] == 'stop'
+    assert chunks[-1]['usage']['total_tokens'] == 14
+    assert chunks[-1]['usage']['prompt_tokens_details'] == {'cached_tokens': 8}
+
 @pytest.mark.parametrize('limit', [0, -1, False, '32'])
 def test_invalid_token_limits_rejected(limit):
     with pytest.raises(ValueError):
@@ -117,16 +151,21 @@ def test_invalid_token_limits_rejected(limit):
 def test_six_capture_variants(fixture):
     captured=json.loads(fixture.read_text(encoding='utf-8'))
     native=MessageAccumulator()
-    translator=OpenAITranslator(captured['model'])
+    # The usage chunk is opt-in (stream_options.include_usage), as in OpenAI's API.
+    translator=OpenAITranslator(captured['model'], include_usage=True)
+    plain=OpenAITranslator(captured['model'])
     chunks=[]
+    plain_chunks=[]
     for event in captured['events']:
         native.feed(event)
         chunks.extend(translator.feed(event))
+        plain_chunks.extend(plain.feed(event))
     result=native.finish()
     assert native.stopped
     assert result['stop_reason']=='end_turn'
     assert any(block['type']=='text' for block in result['content'])
     assert chunks[-1]['usage']==usage_openai(result['usage'])
+    assert all('usage' not in chunk for chunk in plain_chunks)
     assert build_body({'model':captured['model'],'messages':[{'role':'user','content':'hi'}],
                        'reasoning_effort':captured['effort']})['output_config']['effort']==captured['effort']
 
