@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import ntpath
 import os
 import random
 import re
@@ -303,8 +304,12 @@ def venv_python(*, ready: bool = True) -> str:
 
 def _python_version_of(path: str) -> tuple[int, int]:
     """(major, minor) from an install folder name: Python313, Python3.13,
-    PythonSoftwareFoundation.Python.3.13_…  — (0, 0) when it has none."""
-    m = re.search(r"Python\.?(3)\.?(\d{1,2})(?!\d)", str(Path(path).parent.name), re.I)
+    PythonSoftwareFoundation.Python.3.13_…  — (0, 0) when it has none.
+
+    Install paths are Windows paths even when the code runs on Linux (tests,
+    server builds), and pathlib.Path would treat C:\p\Python313 as one name."""
+    folder = ntpath.basename(ntpath.dirname(str(path)))
+    m = re.search(r"Python\.?(3)\.?(\d{1,2})(?!\d)", folder, re.I)
     return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
 
 

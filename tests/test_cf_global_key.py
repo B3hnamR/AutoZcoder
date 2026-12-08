@@ -43,6 +43,14 @@ def test_mail_config_reports_method_without_leaking_the_key(mgr):
     assert mgr.mail_config()["cf_auth"] == "" and not mgr._cf_has_auth()
 
 
+def test_python_version_parses_windows_paths_on_any_platform():
+    # POSIX pathlib does not split backslashes; these install paths are Windows.
+    assert gen._python_version_of(r"C:\p\Python313\python.exe") == (3, 13)
+    assert gen._python_version_of(
+        r"C:\w\PythonSoftwareFoundation.Python.3.11_qbz\python.exe") == (3, 11)
+    assert gen._python_version_of("/usr/bin/python3") == (0, 0)
+
+
 def test_newest_supported_python_wins_over_lexicographic_order():
     paths = [r"C:\p\Python39\python.exe", r"C:\p\Python313\python.exe",
              r"C:\p\Python312\python.exe", r"C:\p\Python399\python.exe",
