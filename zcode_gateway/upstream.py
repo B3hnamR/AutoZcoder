@@ -154,16 +154,13 @@ def is_block_code(code: str, status: int = 0) -> bool:
 # every account, so it is a build problem and not an account problem.
 CLIENT_NOT_SUPPORTED_MARKERS = ("official zcode client", "client is not supported")
 CLIENT_NOT_SUPPORTED_PARK_S = 120.0
-# The suspension flavor of 3012 is account-level and only support clears it.
-SUSPENDED_PARK_S = 7200.0
 
 
 def suspended_account(message: str | None) -> bool:
-    """Upstream 3012 with "account has been suspended for misusing the Start
-    Plan, such as proxying it to non-ZCode clients." Not a request shape issue
-    and not a quota: retrying the account in 15 minutes only burns a slot."""
-    text = (message or "").lower()
-    return "suspended" in text and "start plan" in text
+    """Recognize account-level Start Plan suspensions from upstream."""
+    text = message.casefold() if isinstance(message, str) else ""
+    return ("start plan has been disabled for misuse" in text
+            or "account has been suspended for misusing the start plan" in text)
 
 
 def client_not_supported(message: str | None) -> bool:
@@ -349,7 +346,7 @@ class UpstreamClient:
     self-synchronize into lockstep.
     """
 
-    _last_send_at: float = 0.0            # class-level: shared per process
+    _last_send_slot: float = float('-inf')  # shared per process
     _pace_lock: asyncio.Lock | None = None
 
     def __init__(self, cfg: UpstreamConfig, relay_manager: Any = None,
@@ -371,20 +368,19 @@ class UpstreamClient:
         self._relay_clients: dict[str, httpx.AsyncClient] = {}
 
     async def _pace(self) -> None:
-        """Hold the shared lock for a randomized gap after the previous send.
-        Waiting INSIDE the lock is what serializes the gap: concurrent callers
-        queue, and each observes the gap of the one before it."""
+        """Reserve a spaced send slot and wait outside the shared lock."""
         if self.pacing is None or not getattr(self.pacing, 'enabled', False):
             return
         import random as _random
         gap = _random.uniform(self.pacing.min_gap_ms / 1000.0,
                               self.pacing.max_gap_ms / 1000.0)
         async with UpstreamClient._pace_lock:
-            elapsed = time.monotonic() - UpstreamClient._last_send_at
-            wait = gap - elapsed
-            if wait > 0:
-                await asyncio.sleep(wait)
-            UpstreamClient._last_send_at = time.monotonic()
+            now = time.monotonic()
+            slot = max(now, UpstreamClient._last_send_slot + gap)
+            UpstreamClient._last_send_slot = slot
+        delay = slot - time.monotonic()
+        if delay > 0:
+            await asyncio.sleep(delay)
 
     async def aclose(self) -> None:
         for client in self._relay_clients.values():
@@ -527,23 +523,19 @@ class UpstreamClient:
                     continue
 
             if relay_url and resp.status_code == 405 and self.relay_manager:
-                # 405/3012 through a relay = the RELAY'S exit IP is flagged
-                # by risk control ("unusual activity"). Rotating ACCOUNTS
-                # cannot help — every account goes through the same relay —
-                # so cool this relay and immediately try the next one before
-                # the error ever reaches the account layer. The 405 body is
-                # a small JSON error (never a real stream), so reading it
-                # here is safe on this branch.
+                # Relay exit blocks use the same status and code as account
+                # suspensions. Check the body before cooling the relay.
                 body_peek = await resp.aread()
                 await resp.aclose()
-                if b"3012" in body_peek or b"unusual activity" in body_peek:
+                info = parse_upstream_error(resp.status_code, body_peek)
+                if (not suspended_account(info['message'])
+                        and (b"3012" in body_peek or b"unusual activity" in body_peek)):
                     self.relay_manager.mark_relay_failed(relay_url)
                     tried_relay_urls.append(relay_url)
                     last_exc = UpstreamBlockThroughRelay(
                         f"relay {relay_url} exit IP flagged (405/3012)")
                     continue
-                # plain 405 without 3012: a request-shape block, not the
-                # relay's IP — fall through to the caller (account layer)
+                # Let the account layer handle suspensions and other 405s.
                 synthetic = httpx.Response(status_code=405, content=body_peek,
                                            headers=dict(resp.headers))
                 return UpstreamResponse(status_code=405,

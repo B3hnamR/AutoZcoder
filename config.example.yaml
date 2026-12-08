@@ -11,7 +11,7 @@ upstream:
   base_url: https://zcode.z.ai/api/v1
   chat_path: /zcode-plan/anthropic/v1/messages
   timeout_connect: 15
-  timeout_read: 600
+  timeout_read: 120
   max_attempts: 3
   overload_max_attempts: 11
   overload_base_delay_seconds: 2

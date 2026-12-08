@@ -503,6 +503,38 @@ async def test_unsupported_client_parks_briefly_and_names_the_cause():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('relayed', [False, True])
+async def test_confirmed_start_plan_ban_retires_account_and_rotates(relayed):
+    banned = Account(id='banned', access_token='fixture-banned')
+    ready = Account(id='ready', access_token='fixture-ready')
+    failure = response(status=405, error={
+        'code': '3012', 'message': 'Your Start Plan has been disabled for misuse.'})
+    fallback = response(START, STOP)
+    service, _ = service_for([failure, fallback], [banned, ready])
+    failed_relays = []
+    if relayed:
+        client = UpstreamClient.__new__(UpstreamClient)
+        client.cfg, client.pacing = service.cfg.upstream, None
+        client.relay_manager = SimpleNamespace(
+            get_relay_count=lambda: 1,
+            pick_relay_for_model=lambda model: {'url': 'https://relay.invalid'},
+            mark_relay_failed=failed_relays.append, mark_relay_ok=lambda url: None)
+        client._client = SimpleNamespace(build_request=lambda *a, **kw: object(),
+                                         send=AsyncMock(side_effect=[failure, fallback]))
+        service.client = client
+    handle = await service.open_stream({'messages': [{'role': 'user', 'content': 'hi'}]}, model=MODEL)
+    try:
+        assert handle.account is ready
+        assert banned.state is AccountState.DEAD
+        assert banned.death_reason == 'account_suspended'
+        assert banned.in_flight == 0
+        assert not failed_relays
+    finally:
+        await service._close(handle)
+        await service.pool.aclose()
+
+
+@pytest.mark.asyncio
 async def test_genuine_unusual_activity_still_parks_for_the_full_window():
     service, _ = service_for([])
     account = await service.pool.find("one")
