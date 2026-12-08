@@ -1462,7 +1462,9 @@ EOF
             else CURRENT_ACME_HOST="$SERVER_IP"; fi
         fi
     else
-        [[ "${ZGW_SKIP_SYSTEMD:-0}" == 1 ]] || systemctl stop "$SERVICE" || true
+        if [[ "${ZGW_SKIP_SYSTEMD:-0}" != 1 ]] && systemctl is-active --quiet "$SERVICE"; then
+            systemctl stop "$SERVICE" || fail "could not stop the gateway service before TLS setup"
+        fi
         apply_tls "$mode"
     fi
     if [[ "${ZGW_SKIP_SYSTEMD:-0}" == "1" && "$TLS_TRUSTED" == "1" ]]; then
