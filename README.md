@@ -309,6 +309,36 @@ beside its script.
 - Authenticated client/admin routes, per-install keys, redacted captures (off by default).
 - One-click Cloudflare worker deploy with automatic Node.js install.
 
+### GLM-5.4 reasoning controls
+
+In **Settings > GLM-5.4 Reasoning Controls**, optionally enable an effort ceiling.
+It applies to OpenAI and Anthropic requests without a restart: a High ceiling
+reduces Max to High and keeps Low unchanged. Requests without an effort use
+`models.default_effort`, capped at the selected ceiling, including native
+requests that already contain `thinking`. Disabled-thinking requests are mapped
+to enabled thinking with Low effort while this option is on; GLM-5.4 still thinks.
+
+**Previous-turn thinking** defaults to **Follow client/provider**, preserving
+`thinking.clear_thinking` when supplied. **Clear** sends `true`; **Preserve** sends
+`false`, overriding the client. Clearing may reduce reasoning continuity and
+cache reuse. The gateway forwards this setting; it does not remove historical
+thinking blocks or signatures, and provider behavior determines its effect.
+
+The independent **Discuss Before Diverging** switch adds previewable system
+guidance to limit speculative exploration and ask one clarification when a task
+has multiple plausible interpretations. It is advisory, may increase clarification
+questions, and does not enforce tool counts or time limits. No project `AGENTS.md`
+is written. The separate **Execution pacing** switch adds previewable guidance
+to act on sufficient evidence, reuse settled facts, limit repeated unsuccessful
+approaches, and stop when the deliverable is complete. It works independently
+of the effort controls and discussion switch. It is advisory, with no enforced
+timer, tool count, or guaranteed speedup. The Guide's **Reasoning and task pacing**
+chapter includes a copyable bounded-review prompt for large projects.
+
+All switches are off by default and affect GLM-5.4 only; Flash and
+the client tool workflow are unchanged. Configuration keys and values are shown
+in [`config.example.yaml`](config.example.yaml).
+
 ### Copy a saved account password
 
 Accounts has a separate key-icon **Copy account password** action next to account

@@ -99,6 +99,37 @@ def mount(page, name):
     page.evaluate("name => mountView(name)", name)
 
 
+@pytest.fixture
+def glm54_settings(dashboard):
+    _, _, defaults, _ = dashboard
+    settings = {
+        "values": {},
+        "effective": {"models": {"default_effort": "high", "glm54_reasoning": {
+            "enabled": False, "max_effort": "high", "thinking_history": "follow_client",
+            "discuss_before_diverging": False,
+            "execution_pacing": False,
+        }}},
+        "choices": {
+            "models.default_effort": [{"value": "high", "label": "High"}],
+            "models.glm54_reasoning.max_effort": [
+                {"value": value, "label": value.title()} for value in ("low", "high", "max")
+            ],
+            "models.glm54_reasoning.thinking_history": [
+                {"value": "follow_client", "label": "Follow client"},
+                {"value": "clear", "label": "Clear"},
+                {"value": "preserve", "label": "Preserve"},
+            ],
+        },
+        "reasoning_guidance": "Discuss the proposed change first.\n"
+                              "<script>window.guidanceInjected = true</script>\n"
+                              + "Exact complete provider guidance & client context. " * 80
+                              + "\nEnd of guidance.\n",
+        "execution_pacing_guidance": "# Execution Pace\n<script>window.pacingInjected = true</script>\n"
+                                     + "Act on sufficient evidence & preserve correctness. " * 80,
+    }
+    defaults["/admin/dash/settings"] = settings
+    return settings
+
 
 @pytest.mark.parametrize('width', [375, 1280])
 @pytest.mark.parametrize('clipboard', ['secure', 'fallback', 'failed', 'api_error'])
@@ -143,6 +174,185 @@ def test_accounts_copy_saved_password_only_on_click(dashboard, width, clipboard)
     assert page.locator('textarea').count() == 0
     assert page.evaluate("Object.values(localStorage).every(value => !value.includes('dummy-copy-password-42'))")
     assert page.evaluate("Object.values(sessionStorage).every(value => !value.includes('dummy-copy-password-42'))")
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+def test_settings_glm54_controls_save_and_keep_discussion_independent(dashboard, glm54_settings, width):
+    page, overrides, _, calls = dashboard
+    page.set_viewport_size({"width": width, "height": 844})
+    path = "/admin/dash/settings"
+
+    def settings_response(route):
+        if route.request.method == "PUT":
+            values = route.request.post_data_json["values"]
+            glm54_settings["values"].update({
+                key: value == "true" if value in ("true", "false") else value
+                for key, value in values.items()
+            })
+            route.fulfill(json={"changed": list(values), "restart_required": False})
+        else:
+            route.fulfill(json=glm54_settings)
+
+    overrides[path] = settings_response
+    mount(page, "settings")
+    section = page.locator("#set-glm54-reasoning")
+    enabled = section.get_by_role("checkbox", name="Enable reasoning controls", exact=True)
+    effort = section.get_by_role("combobox", name="Maximum reasoning effort", exact=True)
+    history = section.get_by_role("combobox", name="Thinking history", exact=True)
+    discuss = section.get_by_role("checkbox", name="Discuss before diverging", exact=True)
+    save = page.get_by_role("button", name="Save changes", exact=True)
+    assert not enabled.is_checked()
+    assert effort.input_value() == "high" and effort.is_disabled()
+    assert history.input_value() == "follow_client" and history.is_disabled()
+    assert not discuss.is_checked() and discuss.is_enabled()
+    assert effort.locator("option").all_text_contents() == ["Low", "High", "Max"]
+    assert history.locator("option").all_text_contents() == ["Follow client", "Clear", "Preserve"]
+    assert save.is_disabled()
+    assert "without a restart" in section.inner_text()
+    assert "without raising lower effort" in section.inner_text()
+    assert "Client Disabled maps to Low" in section.inner_text()
+
+    # Guidance can be enabled and saved while the effort/history policy stays off.
+    discuss.locator("..").click()
+    save.click()
+    page.get_by_text("Saved 1 setting(s). Applied immediately.", exact=True).wait_for()
+    page.get_by_text("No changes", exact=True).wait_for()
+    assert [c[2] for c in calls if c[:2] == ("PUT", path)] == [
+        {"values": {"models.glm54_reasoning.discuss_before_diverging": "true"}}
+    ]
+    assert discuss.is_checked() and discuss.is_enabled()
+    assert effort.is_disabled() and history.is_disabled()
+
+    enabled.locator("..").click()
+    assert effort.is_enabled() and history.is_enabled()
+    effort.select_option("low")
+    history.select_option("clear")
+    save.click()
+    page.get_by_text("Saved 3 setting(s). Applied immediately.", exact=True).wait_for()
+    page.get_by_text("No changes", exact=True).wait_for()
+    assert [c[2] for c in calls if c[:2] == ("PUT", path)][-1] == {"values": {
+        "models.glm54_reasoning.enabled": "true",
+        "models.glm54_reasoning.max_effort": "low",
+        "models.glm54_reasoning.thinking_history": "clear",
+    }}
+    assert enabled.is_checked() and discuss.is_checked()
+    assert effort.input_value() == "low" and effort.is_enabled()
+    assert history.input_value() == "clear" and history.is_enabled()
+
+    effort.select_option("max")
+    history.select_option("preserve")
+    enabled.locator("..").click()
+    assert effort.is_disabled() and history.is_disabled() and discuss.is_enabled()
+    save.click()
+    page.get_by_text("No changes", exact=True).wait_for()
+    assert [c[2] for c in calls if c[:2] == ("PUT", path)][-1] == {"values": {
+        "models.glm54_reasoning.enabled": "false",
+        "models.glm54_reasoning.max_effort": "max",
+        "models.glm54_reasoning.thinking_history": "preserve",
+    }}
+    assert not enabled.is_checked() and discuss.is_checked()
+    assert effort.input_value() == "max" and effort.is_disabled()
+    assert history.input_value() == "preserve" and history.is_disabled()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+@pytest.mark.parametrize('key,selector,label', [
+    ('reasoning_guidance', '[data-reasoning-guidance]', 'Preview discussion guidance prompt'),
+    ('execution_pacing_guidance', '[data-execution-pacing-guidance]', 'Preview execution pacing prompt'),
+])
+def test_settings_glm54_preview_is_complete_safe_and_available_with_controls_off(dashboard, glm54_settings, width, key, selector, label):
+    page, _, _, calls = dashboard
+    page.set_viewport_size({"width": width, "height": 844})
+    mount(page, "settings")
+    section = page.locator("#set-glm54-reasoning")
+    preview = section.locator(selector)
+    assert not preview.is_visible()
+    section.get_by_text(label, exact=True).click()
+    assert preview.is_visible()
+    assert preview.text_content() == glm54_settings[key]
+    assert preview.locator("*").count() == 0
+    assert page.evaluate("window.guidanceInjected === undefined")
+    assert page.evaluate("window.pacingInjected === undefined")
+    assert preview.evaluate("node => node.scrollWidth <= node.clientWidth")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert page.get_by_role("button", name="Save changes", exact=True).is_disabled()
+    assert all(method == "GET" for method, *_ in calls)
+
+
+@pytest.mark.parametrize('width', [375, 1280])
+def test_execution_pacing_saves_without_other_switches(dashboard, glm54_settings, width):
+    page, overrides, _, calls = dashboard
+    page.set_viewport_size({'width': width, 'height': 844})
+    path = '/admin/dash/settings'
+
+    def respond(route):
+        if route.request.method == 'PUT':
+            values = route.request.post_data_json['values']
+            glm54_settings['values'].update({key: value == 'true' for key, value in values.items()})
+            route.fulfill(json={'changed': list(values), 'restart_required': False})
+        else:
+            route.fulfill(json=glm54_settings)
+
+    overrides[path] = respond
+    mount(page, 'settings')
+    section = page.locator('#set-glm54-reasoning')
+    pacing = section.get_by_role('checkbox', name='Execution pacing', exact=True)
+    assert not pacing.is_checked() and pacing.is_enabled()
+    assert 'no hard timer' in section.inner_text()
+    for enabled in (True, False):
+        pacing.locator('..').click()
+        page.get_by_role('button', name='Save changes', exact=True).click()
+        page.get_by_text('No changes', exact=True).wait_for()
+        assert pacing.is_checked() is enabled
+        assert [c[2] for c in calls if c[:2] == ('PUT', path)][-1] == {'values': {
+            'models.glm54_reasoning.execution_pacing': str(enabled).lower()}}
+        assert not section.get_by_role('checkbox', name='Enable reasoning controls', exact=True).is_checked()
+        assert not section.get_by_role('checkbox', name='Discuss before diverging', exact=True).is_checked()
+        assert section.get_by_role('combobox', name='Maximum reasoning effort', exact=True).is_disabled()
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+
+@pytest.mark.parametrize('width', [375, 1280])
+def test_guide_bounded_review_prompt_is_searchable(dashboard, width):
+    page, _, _, _ = dashboard
+    page.set_viewport_size({'width': width, 'height': 844})
+    mount(page, 'guide')
+    page.get_by_role('searchbox', name='Search the Guide').fill('bounded')
+    entry = page.locator('.guide-entry').filter(has=page.get_by_text('Bound a large project review', exact=True))
+    assert entry.is_visible()
+    assert 'do not invent findings to reach five' in entry.inner_text()
+    assert entry.locator('button.copyable').is_visible()
+    assert 'gateway does not enforce' in entry.inner_text()
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+
+def test_settings_glm54_failed_save_retains_edits_and_dependency_gates(dashboard, glm54_settings):
+    page, overrides, _, calls = dashboard
+    glm54_settings.pop("reasoning_guidance")
+    glm54_settings.pop("execution_pacing_guidance")
+    mount(page, "settings")
+    section = page.locator("#set-glm54-reasoning")
+    assert section.locator("details").count() == 0
+    enabled = section.get_by_role("checkbox", name="Enable reasoning controls", exact=True)
+    effort = section.get_by_role("combobox", name="Maximum reasoning effort", exact=True)
+    history = section.get_by_role("combobox", name="Thinking history", exact=True)
+    discuss = section.get_by_role("checkbox", name="Discuss before diverging", exact=True)
+    enabled.locator("..").click()
+    effort.select_option("low")
+    enabled.locator("..").click()
+    discuss.locator("..").click()
+    overrides["/admin/dash/settings"] = lambda route: route.fulfill(status=503, json={"detail": "offline"})
+    page.get_by_role("button", name="Save changes", exact=True).click()
+    page.get_by_role("alert").get_by_text("Could not save your changes. offline", exact=True).wait_for()
+    assert effort.input_value() == "low" and effort.is_disabled()
+    assert history.is_disabled()
+    assert discuss.is_checked() and discuss.is_enabled()
+    assert enabled.is_enabled()
+    assert page.get_by_role("button", name="Save changes", exact=True).is_enabled()
+    enabled.locator("..").click()
+    assert effort.is_enabled() and history.is_enabled()
+    assert len([c for c in calls if c[:2] == ("PUT", "/admin/dash/settings")]) == 1
 
 
 def test_shell_activity_survives_navigation_and_clears_after_completion(dashboard):

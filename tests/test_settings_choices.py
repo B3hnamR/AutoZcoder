@@ -135,6 +135,10 @@ def test_every_editable_setting_round_trips(tmp_path, monkeypatch):
         "logging.level": "WARNING", "logging.capture": True,
         "models.default": "GLM-5.4", "models.default_anthropic": "GLM-5.3-Flash",
         "models.auto_free_fallback.enabled": False, "models.default_effort": "max",
+        "models.glm54_reasoning.enabled": True, "models.glm54_reasoning.max_effort": "high",
+        "models.glm54_reasoning.thinking_history": "clear",
+        "models.glm54_reasoning.discuss_before_diverging": True,
+        "models.glm54_reasoning.execution_pacing": True,
         "models.pacing.enabled": False, "models.pacing.min_gap_ms": 75, "models.pacing.max_gap_ms": 175,
         "update.enabled": False, "update.interval_hours": 2.5,
         "desktop.close_to_tray": True, "desktop.minimize_to_tray": True,
@@ -171,3 +175,55 @@ def test_every_editable_setting_round_trips(tmp_path, monkeypatch):
         assert app.state.app_state.cfg.desktop is live_desktop
         assert live_desktop.close_to_tray is False
         assert load_config(conf).desktop.close_to_tray is False
+
+
+def test_glm54_reasoning_settings_apply_live_and_validate(tmp_path, monkeypatch):
+    from zcode_gateway.config import Config
+    from zcode_gateway.zcode_bootstrap import DISCUSS_BEFORE_DIVERGING, EXECUTION_PACING
+
+    cfg, conf, app = _client(tmp_path, monkeypatch)
+    headers = {"Authorization": f"Bearer {cfg.server.admin_key}"}
+    values = {"models.glm54_reasoning.enabled": True,
+              "models.glm54_reasoning.max_effort": "low",
+              "models.glm54_reasoning.thinking_history": "clear",
+              "models.glm54_reasoning.discuss_before_diverging": True,
+              "models.glm54_reasoning.execution_pacing": True}
+    with TestClient(app) as client:
+        initial = client.get('/admin/dash/settings', headers=headers).json()
+        assert initial['reasoning_guidance'] == DISCUSS_BEFORE_DIVERGING
+        assert initial['execution_pacing_guidance'] == EXECUTION_PACING
+        assert initial['effective']['models']['glm54_reasoning']['execution_pacing'] is False
+        assert initial['effective']['models']['glm54_reasoning']['enabled'] is False
+        result = client.put('/admin/dash/settings', headers=headers, json={'values': values})
+        assert result.status_code == 200, result.text
+        assert result.json()['restart_required'] is False
+        live = app.state.app_state.cfg.models.glm54_reasoning
+        assert live.enabled and live.max_effort == 'low' and live.thinking_history == 'clear'
+        assert live.discuss_before_diverging
+        assert live.execution_pacing
+        for path, bad in [('max_effort', 'fast'), ('thinking_history', 'sometimes'), ('enabled', 'maybe')]:
+            assert client.put('/admin/dash/settings', headers=headers,
+                              json={'values': {'models.glm54_reasoning.' + path: bad}}).status_code == 400
+    assert load_config(conf).models.glm54_reasoning == live
+    for field, bad in [('max_effort', 'fast'), ('thinking_history', 'sometimes')]:
+        try:
+            Config.model_validate({'models': {'glm54_reasoning': {field: bad}}})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid reasoning policy accepted')
+
+
+def test_execution_pacing_saves_independently_and_turns_off_live(tmp_path, monkeypatch):
+    cfg, conf, app = _client(tmp_path, monkeypatch)
+    headers = {"Authorization": f"Bearer {cfg.server.admin_key}"}
+    with TestClient(app) as client:
+        for enabled in (True, False):
+            result = client.put('/admin/dash/settings', headers=headers, json={'values': {
+                'models.glm54_reasoning.execution_pacing': enabled}})
+            assert result.status_code == 200, result.text
+            assert result.json()['restart_required'] is False
+            policy = app.state.app_state.cfg.models.glm54_reasoning
+            assert policy.execution_pacing is enabled
+            assert not policy.enabled and not policy.discuss_before_diverging
+            assert load_config(conf).models.glm54_reasoning == policy

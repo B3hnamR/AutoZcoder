@@ -66,6 +66,21 @@ const SECTIONS = [
     ["models.pacing.min_gap_ms", "int", "Shortest pause", "With the longest pause this sets the random window.", { unit: "ms", min: 0 }],
     ["models.pacing.max_gap_ms", "int", "Longest pause", "", { unit: "ms", min: 0 }],
   ]},
+  { id: "glm54-reasoning", title: "GLM-5.4 Reasoning Controls", desc:
+    "GLM-5.4 only. Reasoning controls and both guidance prompts default to off. Native thinking stays on. All settings here apply immediately, without a restart.", rows: [
+    ["models.glm54_reasoning.enabled", "bool", "Enable reasoning controls",
+     "Enable the effort ceiling and thinking-history policy below. Both guidance switches are independent.", { default: false }],
+    ["models.glm54_reasoning.max_effort", "enum", "Maximum reasoning effort",
+     "Default: High. Caps explicit client requests without raising lower effort. With no client effort, uses the existing reasoning default, capped at this ceiling. Client Disabled maps to Low while controls are enabled.",
+     { default: "high", requires: "models.glm54_reasoning.enabled" }],
+    ["models.glm54_reasoning.thinking_history", "enum", "Thinking history",
+     "Default: Follow client. Keeps the client's explicit setting or the provider default. Clear and Preserve override that choice. Applies while reasoning controls are enabled.",
+     { default: "follow_client", requires: "models.glm54_reasoning.enabled" }],
+    ["models.glm54_reasoning.discuss_before_diverging", "bool", "Discuss before diverging",
+      "Default: Off. Adds guidance to discuss a different approach before diverging. Works for GLM-5.4 even when reasoning controls are off; it is guidance, not an enforced workflow.", { default: false }],
+    ["models.glm54_reasoning.execution_pacing", "bool", "Execution pacing",
+     "Default: Off. Encourages acting once evidence is sufficient, reusing settled facts, and stopping when the task is done. Independent of the other switches. Advisory only: no hard timer, tool limit, or guaranteed speedup.", { default: false }],
+  ]},
   { id: "logging", title: "Logging", desc: "What the gateway writes down.", rows: [
     ["logging.level", "enum", "Detail level", "Shown in the Logs section. Info is right for everyday use."],
     ["logging.capture", "bool", "Record every exchange",
@@ -144,7 +159,7 @@ export async function mount({ root, signal }) {
   }
 
   function control(path, kind, o) {
-    const cur = lookup(path);
+    const cur = lookup(path) ?? o.default;
 
     if (kind === "bool") {
       const input = el("input", {
@@ -170,7 +185,7 @@ export async function mount({ root, signal }) {
       const picked = opts.find((x) => String(x.value).toLowerCase() === String(cur ?? "").toLowerCase());
       return el("select", {
         class: "select", "aria-label": o.label,
-        data: { set: path, init: String(picked ? picked.value : (cur ?? "")) },
+        data: { set: path, init: String(picked ? picked.value : (cur ?? "")), ...(o.requires ? { requires: o.requires } : {}) },
       }, opts.map((x) => el("option", {
         value: x.value, text: x.label, title: x.desc || "", selected: x === picked,
       })));
@@ -230,6 +245,10 @@ export async function mount({ root, signal }) {
   function dirtyState() {
     let n = 0;
     for (const input of $$("[data-set]", root)) {
+      if (input.dataset.requires) {
+        const enabled = root.querySelector(`[data-set="${input.dataset.requires}"]`)?.checked;
+        input.disabled = saving || !enabled;
+      }
       const cur = input.type === "checkbox" ? String(input.checked) : input.value;
       const changed = cur !== input.dataset.init;
       input.closest(".setting")?.classList.toggle("is-changed", changed);
@@ -240,7 +259,7 @@ export async function mount({ root, signal }) {
       label.textContent = n ? n + " unsaved change" + (n === 1 ? "" : "s") : "No changes";
       label.classList.toggle("text-warn", n > 0);
     }
-    for (const b of $$("[data-needs-dirty]", root)) b.disabled = n === 0;
+    for (const b of $$("[data-needs-dirty]", root)) b.disabled = saving || n === 0;
     return n;
   }
 
@@ -290,7 +309,23 @@ export async function mount({ root, signal }) {
       })));
 
     const cards = sections.map((g) => {
-      const node = card({ title: g.title, desc: g.desc, body: g.rows.map(settingRow) });
+      const rows = g.rows.map(settingRow);
+      if (g.id === "glm54-reasoning") for (const [key, label, attribute] of [
+        ["reasoning_guidance", "Preview discussion guidance prompt", "data-reasoning-guidance"],
+        ["execution_pacing_guidance", "Preview execution pacing prompt", "data-execution-pacing-guidance"],
+      ]) {
+        if (typeof data[key] !== "string" || !data[key]) continue;
+        rows.push(el("div", {
+          class: "setting", data: { text: "glm-5.4 reasoning " + label.toLowerCase() },
+        }, el("details", { class: "help-details", style: { gridColumn: "1 / -1", minWidth: "0" } }, [
+          el("summary", { text: label }),
+          el("pre", {
+            class: "text-sm", [attribute]: "", text: data[key],
+            style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" },
+          }),
+        ])));
+      }
+      const node = card({ title: g.title, desc: g.desc, body: rows });
       node.classList.add("set-card");
       node.id = "set-" + g.id;
       return node;

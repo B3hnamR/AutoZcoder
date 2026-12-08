@@ -17,6 +17,19 @@ export const GUIDE = [
       "Keys appear in Server and the private installer report. On Linux, sudo autozcoder info displays credentials; do not paste its output into public logs or support messages.",
     ] },
   ] },
+  { id: "reasoning", title: "Reasoning and task pacing", desc: "Control effort and give large tasks a clear stopping point.", route: "settings", items: [
+    { title: "GLM-5.4 effort and guidance", tags: "overthinking low high max execution pacing discuss diverging prompt", steps: [
+      "Open Settings > GLM-5.4 Reasoning Controls. Enable reasoning controls to cap effort at Low, High, or Max. A High ceiling keeps a client's Low request at Low; it does not raise effort. Save changes to apply to subsequent requests without a restart.",
+      "Discuss before diverging handles ambiguous tasks. Execution pacing encourages action after sufficient evidence, avoids revisiting settled decisions, and stops at completion. Both are independent, off by default, and previewable. They apply to GLM-5.4, not Flash.",
+      "Prompt guidance is advisory. It cannot interrupt one long reasoning response or enforce a deadline. Low effort may be more responsive, but there is no guaranteed time limit. Waits for tools or review agents are different from continuous model reasoning.",
+      "Thinking history defaults to Follow client/provider. Clearing thinking is not a universal speed fix and may hurt continuity or cache reuse. Use separate sessions for unrelated tasks and summarize long histories when appropriate.",
+    ] },
+    { title: "Bound a large project review", tags: "bounded review prompt scope completion criteria agents stop budget", steps: [
+      "Adapt the example below to your task: name the subsystems, evidence required, and stopping point. The example limits apply only when you send it to your client; the gateway does not enforce them.",
+      "Use a few non-overlapping review assignments if your client supports agents. Do not add arbitrary agent quotas to every task. Avoid stacking repetitive checklists, and never invent findings to reach a requested count.",
+      "For implementation tasks, provide Goal, Context, Constraints, and Done when. A clear deliverable reduces guesswork more reliably than asking the model to think less.",
+    ], commands: ["Review this project in bounded passes.\n\nFirst pass:\n- Inspect the inference, account rotation, and token refresh paths.\n- Identify up to five high-confidence correctness bugs.\n- Support each finding with a file location, concrete failure scenario, and impact.\n- Use at most three review agents with non-overlapping assignments, if supported.\n- Do not expand into other subsystems during this pass.\n- Stop when this pass is complete and report findings and coverage gaps.\n- If no bugs are confirmed, say so; do not invent findings to reach five."] },
+  ] },
   { id: "accounts", title: "Accounts and sharing", desc: "Understand what is stored, what refreshes, and what sharing grants.", route: "accounts", items: [
     { title: "Login, import, and export", tags: "JWT copy friend transfer Imported clipboard", steps: [
       "Login with Zcode opens the provider approval page. Complete approval for the account you want, then return here. Browser approval can be completed on your own computer even when the gateway is on a VPS.",

@@ -61,6 +61,11 @@ _EDITABLE = {
     "models.default": str, "models.default_anthropic": str,
     "models.auto_free_fallback.enabled": bool,
     "models.default_effort": str,
+    "models.glm54_reasoning.enabled": bool,
+    "models.glm54_reasoning.max_effort": str,
+    "models.glm54_reasoning.thinking_history": str,
+    "models.glm54_reasoning.discuss_before_diverging": bool,
+    "models.glm54_reasoning.execution_pacing": bool,
     "models.pacing.enabled": bool,
     "models.pacing.min_gap_ms": int,
     "models.pacing.max_gap_ms": int,
@@ -107,6 +112,16 @@ _CHOICES: dict[str, list[tuple[str, str, str]]] = {
         ("low", "Low", "Fastest answers, least reasoning"),
         ("high", "High", "Balanced (recommended)"),
         ("max", "Max", "Deepest reasoning, slowest"),
+    ],
+    "models.glm54_reasoning.max_effort": [
+        ("low", "Low", "Cap GLM-5.4 at low effort; thinking remains enabled"),
+        ("high", "High", "Cap maximum effort at high; keep lower requests unchanged"),
+        ("max", "Max", "Allow all three effort levels"),
+    ],
+    "models.glm54_reasoning.thinking_history": [
+        ("follow_client", "Follow client/provider", "Keep the client's value or the provider default"),
+        ("clear", "Clear previous thinking", "Set clear_thinking=true; may reduce reasoning continuity and cache reuse"),
+        ("preserve", "Preserve previous thinking", "Set clear_thinking=false for reasoning continuity"),
     ],
     "logging.level": [
         ("DEBUG", "Debug", "Everything, very noisy"),
@@ -295,6 +310,8 @@ async def dash_capabilities(request: Request, key: str = Depends(admin_key)) -> 
 @router.get("/admin/dash/settings")
 async def dash_settings(request: Request, key: str = Depends(admin_key)) -> dict:
     """Current settings + the raw editable values, plus server-side keys."""
+    from .zcode_bootstrap import DISCUSS_BEFORE_DIVERGING, EXECUTION_PACING
+
     state = get_state(request)
     cfg = state.cfg
     cfg_path = _config_path(state)
@@ -327,6 +344,8 @@ async def dash_settings(request: Request, key: str = Depends(admin_key)) -> dict
         "choices": {path: [{"value": v, "label": lab, "desc": desc} for v, lab, desc in opts]
                     for path, opts in _CHOICES.items()},
         "models": _model_ids(state),
+        "reasoning_guidance": DISCUSS_BEFORE_DIVERGING,
+        "execution_pacing_guidance": EXECUTION_PACING,
     }
 
 
@@ -451,6 +470,8 @@ async def dash_settings_put(request: Request, body: dict = Body(...),
     if "models.default_effort" in values:
         # Reasoning effort is read per request from the live config, so no restart.
         state.cfg.models.default_effort = validated.models.default_effort
+    if any(k.startswith("models.glm54_reasoning.") for k in values):
+        state.cfg.models.glm54_reasoning = validated.models.glm54_reasoning
     if "pool.allow_token_refresh" in values:
         state.cfg.pool.allow_token_refresh = validated.pool.allow_token_refresh
     # The Windows shell holds this instance, so update it in place.
@@ -459,7 +480,7 @@ async def dash_settings_put(request: Request, body: dict = Body(...),
             setattr(state.cfg.desktop, name, getattr(validated.desktop, name))
     return {"changed": changed, "restart_required": any(
         k not in ("pool.strategy", "models.default_effort", "pool.allow_token_refresh")
-        and not k.startswith("desktop.") for k in changed)}
+        and not k.startswith(("desktop.", "models.glm54_reasoning.")) for k in changed)}
 
 
 @router.post("/admin/dash/import")
