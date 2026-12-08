@@ -36,6 +36,12 @@ models:
   default_anthropic: GLM-5.4
   default_max_tokens: 128000
   default_effort: high          # reasoning effort when the client doesn't say: low | high | max
+  glm54_reasoning:
+    enabled: false              # opt-in effort ceiling and thinking-history override for GLM-5.4
+    max_effort: high            # low | high | max; never raises a lower client effort
+    thinking_history: follow_client  # follow_client | clear | preserve; clear/preserve override the client
+    discuss_before_diverging: false  # independent optional system guidance, GLM-5.4 only
+    execution_pacing: false     # independent advisory pacing prompt; no hard timer or tool limit
   pacing:
     enabled: true               # randomized gap between upstream sends (WAF prevention)
     min_gap_ms: 150

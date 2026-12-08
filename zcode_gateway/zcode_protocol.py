@@ -5,22 +5,27 @@ import copy
 import json
 import time
 import uuid
-from .zcode_bootstrap import bootstrap_system
+from .zcode_bootstrap import bootstrap_system, DISCUSS_BEFORE_DIVERGING, EXECUTION_PACING
 
 
-def reasoning(payload: dict, default_effort: str = 'high') -> dict:
+def reasoning(payload: dict, default_effort: str = 'high', *, disabled_as_low=False) -> dict:
     thinking = payload.get('thinking')
     effort = (payload.get('output_config') or {}).get('effort')
     effort = effort or payload.get('reasoning_effort') or payload.get('reasoningEffort')
     effort = effort or (payload.get('reasoning') or {}).get('effort')
     disabled = (payload.get('enable_thinking') is False
                 or (payload.get('reasoning') or {}).get('enabled') is False
-                or (isinstance(thinking, dict) and thinking.get('type') == 'disabled')
+                or (isinstance(thinking, dict) and (
+                    thinking.get('type') == 'disabled' or (disabled_as_low and (
+                        thinking.get('type') is False or thinking.get('type') == 'off'))))
                 or effort in ('none', 'off', 'disabled'))
     if disabled:
+        if disabled_as_low:
+            return {'thinking': {'type': 'enabled'}, 'output_config': {'effort': 'low'}}
         return {'thinking': {'type': 'disabled'}}
     mapped = {'minimal': 'low', 'low': 'low', 'medium': 'high', 'high': 'high',
-              'xhigh': 'max', 'extra': 'max', 'max': 'max'}.get(effort or default_effort)
+              'xhigh': 'max', 'extra': 'max', 'max': 'max',
+              **({'light': 'low', 'ultra': 'max'} if disabled_as_low else {})}.get(effort or default_effort)
     if mapped is None:
         raise ValueError('reasoning effort must be low, medium, high, max, or none')
     return {'thinking': {'type': 'enabled'}, 'output_config': {'effort': mapped}}
@@ -116,7 +121,8 @@ def _annotate_messages(messages, cache_control: bool) -> None:
 
 
 def build_body(payload: dict, default_max_tokens=128000, model_caps=None,
-               default_effort='high', harness=True, cache_control=True) -> dict:
+               default_effort='high', harness=True, cache_control=True,
+               glm54_reasoning=None) -> dict:
     """Build the current ZCode wire body from native or OpenAI requests.
 
     `model_caps` (optional): the registry's per-model capability dict — when
@@ -128,6 +134,9 @@ def build_body(payload: dict, default_max_tokens=128000, model_caps=None,
     A native caller's top-level system text is folded into the bootstrap
     envelope. System messages stay in the message list."""
     vision = None
+    policy = glm54_reasoning or {}
+    is_glm54 = str(payload.get('model') or '').casefold() == 'glm-5.4'
+    controlled = is_glm54 and policy.get('enabled', False)
     if isinstance(model_caps, dict):
         vision = bool(model_caps.get('vision'))
     if payload.get('_anthropic'):
@@ -206,7 +215,12 @@ def build_body(payload: dict, default_max_tokens=128000, model_caps=None,
             body['stop_sequences'] = [stop] if isinstance(stop, str) else stop
         if payload.get('response_format') is not None:
             raise ValueError('response_format is not supported by the captured ZCode API')
-        body.update(reasoning(payload, default_effort))
+        body.update(reasoning(payload, default_effort, disabled_as_low=controlled))
+        thinking = payload.get('thinking')
+        if isinstance(thinking, dict) and 'clear_thinking' in thinking:
+            if type(thinking['clear_thinking']) is not bool:
+                raise ValueError('thinking.clear_thinking must be a boolean')
+            body['thinking']['clear_thinking'] = thinking['clear_thinking']
     choice = body.get('tool_choice') if payload.get('_anthropic') else payload.get('tool_choice')
     if choice == 'none' or (isinstance(choice, dict) and choice.get('type') == 'none'):
         if any(b.get('type') in ('tool_use', 'tool_result')
@@ -234,11 +248,45 @@ def build_body(payload: dict, default_max_tokens=128000, model_caps=None,
             limit = min(limit, cap)
     body['max_tokens'] = limit
     body['stream'] = True
+    if controlled:
+        source = payload['_anthropic'] if payload.get('_anthropic') else payload
+        normalized = reasoning(source, default_effort, disabled_as_low=True)
+        levels = ('low', 'high', 'max')
+        effort = normalized['output_config']['effort']
+        ceiling = policy.get('max_effort', 'high')
+        output_config = body.get('output_config') or {}
+        body['output_config'] = output_config
+        output_config['effort'] = levels[min(levels.index(effort), levels.index(ceiling))]
+        thinking = body.get('thinking') or {}
+        body['thinking'] = thinking
+        thinking['type'] = 'enabled'
+        for key in ('enable_thinking', 'reasoning', 'reasoning_effort', 'reasoningEffort'):
+            body.pop(key, None)
+        history = policy.get('thinking_history', 'follow_client')
+        if history != 'follow_client':
+            thinking['clear_thinking'] = history == 'clear'
     if 'thinking' not in body:
         body.update(reasoning(body, default_effort))
     if (body.get('thinking') or {}).get('type') == 'disabled':
         raise ValueError('ZCode GLM models always use reasoning. Use reasoning_effort low, high, or max; disabling reasoning is not supported.')
     body['system'] = bootstrap_system(body.get('system'), harness=harness)
+    guidance = [text for key, text in (
+        ('discuss_before_diverging', DISCUSS_BEFORE_DIVERGING),
+        ('execution_pacing', EXECUTION_PACING)) if is_glm54 and policy.get(key, False)]
+    if guidance:
+        # Keep the captured three-block envelope and caller text intact.
+        instructions = [str(block.get('text') or '') for block in body['system']]
+        for message in body.get('messages', []):
+            if message.get('role') in ('system', 'developer'):
+                content = message.get('content') or []
+                instructions.extend([content] if isinstance(content, str) else
+                    [str(block.get('text') or '') for block in content if isinstance(block, dict)])
+        for prompt in guidance:
+            if not any(prompt in text for text in instructions):
+                if harness:
+                    body['system'][-1]['text'] += '\n\n' + prompt
+                else:
+                    body['system'].append({'type': 'text', 'text': prompt})
     _annotate_messages(body.get('messages') or [], cache_control)
     return body
 

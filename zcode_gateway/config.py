@@ -9,7 +9,7 @@ import ssl
 import sys
 from urllib.parse import urlsplit
 from pathlib import Path
-from typing import Any, ClassVar, get_origin
+from typing import Any, ClassVar, Literal, get_origin
 
 import yaml
 from pydantic import BaseModel, Field, ValidationError, model_validator
@@ -306,6 +306,14 @@ class PacingConfig(BaseModel):
     max_gap_ms: int = 400
 
 
+class GLM54ReasoningConfig(BaseModel):
+    enabled: bool = False
+    max_effort: Literal["low", "high", "max"] = "high"
+    thinking_history: Literal["follow_client", "clear", "preserve"] = "follow_client"
+    discuss_before_diverging: bool = False
+    execution_pacing: bool = False
+
+
 class ModelsConfig(BaseModel):
     aliases: dict[str, str] = Field(default_factory=dict)
     default: str = DEFAULT_OPENAI_MODEL
@@ -316,6 +324,7 @@ class ModelsConfig(BaseModel):
     # every unspecified request pay maximum reasoning latency/tokens silently;
     # 'high' is near-identical in quality for coding use. low|high|max.
     default_effort: str = "high"
+    glm54_reasoning: GLM54ReasoningConfig = Field(default_factory=GLM54ReasoningConfig)
     auto_free_fallback: AutoFreeFallbackConfig = Field(
         default_factory=AutoFreeFallbackConfig)
     pacing: PacingConfig = Field(default_factory=PacingConfig)

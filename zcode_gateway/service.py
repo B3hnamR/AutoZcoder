@@ -144,13 +144,19 @@ class ChatService:
         self.breaker.on_block = _on_edge_block
 
     def _build(self, payload, variant='anthropic', model=None):
-        caps = model_caps(self.registry.resolve(model or payload.get('model') or '')) \
-            if hasattr(self, 'registry') and self.registry is not None else None
-        return build_upstream_body(payload, variant, self.cfg.models.default_max_tokens,
+        resolved = model or (self.registry.resolve(payload.get('model') or '')
+                    if hasattr(self, 'registry') and self.registry is not None
+                    else model or payload.get('model') or '')
+        caps = model_caps(resolved) if hasattr(self, 'registry') and self.registry is not None else None
+        policy = getattr(self.cfg.models, 'glm54_reasoning', None)
+        policy = policy.model_dump() if policy is not None and resolved == 'GLM-5.4' else None
+        return build_upstream_body({**payload, 'model': resolved} if policy is not None else payload,
+                                   variant, self.cfg.models.default_max_tokens,
                                    anthropic_cache_control=self.cfg.upstream.anthropic_cache_control,
                                    model_caps=caps,
                                    default_effort=getattr(self.cfg.models, 'default_effort', 'high'),
-                                   harness=getattr(self.cfg.upstream, 'bootstrap_harness', True))
+                                   harness=getattr(self.cfg.upstream, 'bootstrap_harness', True),
+                                   glm54_reasoning=policy)
 
     async def _edge_probe(self):
         """Cheap GET against the upstream host for the breaker's prober.

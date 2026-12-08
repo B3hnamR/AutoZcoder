@@ -84,11 +84,11 @@ def build_headers(access_token, fp, task_id=None, *, device_mid=None, include_de
 
 def build_upstream_body(payload, variant="anthropic", default_max_tokens=128000,
                         anthropic_cache_control=True, model_caps=None,
-                        default_effort='high', harness=True):
+                        default_effort='high', harness=True, glm54_reasoning=None):
     from .zcode_protocol import build_body
     return build_body(payload, default_max_tokens, model_caps=model_caps,
                       default_effort=default_effort, harness=harness,
-                      cache_control=anthropic_cache_control)
+                      cache_control=anthropic_cache_control, glm54_reasoning=glm54_reasoning)
 
 
 # --------------------------------------------------------------------------- #
