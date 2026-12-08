@@ -170,6 +170,15 @@ def test_builds_keep_known_native_sidecar_inputs():
     assert 'install -m 755 "$MINT_BIN" .local/dist/captcha-mint/captcha-mint' in linux
 
 
+def test_windows_hidden_imports_exist():
+    import importlib.util
+
+    script = (ROOT / WINDOWS_BUILD).read_text(encoding="utf-8")
+    modules = re.findall(r'"--hidden-import",\s*"(socksio[^\"]*)"', script)
+    assert "socksio.socks5" in modules
+    assert all(importlib.util.find_spec(module) is not None for module in modules)
+
+
 def test_generator_config_has_no_literal_key_defaults():
     # config.py is part of the existing source allowlist; keep keys runtime-only.
     tree = ast.parse((ROOT / "generator/config.py").read_text(encoding="utf-8"))
