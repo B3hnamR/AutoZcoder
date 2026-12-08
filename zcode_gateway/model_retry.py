@@ -46,9 +46,11 @@ async def wait_for_retry(delay, is_disconnected=None):
         return
     # FastAPI doesn't cancel a handler waiting for response headers on disconnect.
     # Check during backoff so cancelling a chat doesn't keep sending retries.
-    while delay > 0:
+    while True:
         if await is_disconnected():
             raise asyncio.CancelledError()
+        if delay <= 0:
+            return
         part = min(delay, .5)
         await asyncio.sleep(part)
         delay -= part

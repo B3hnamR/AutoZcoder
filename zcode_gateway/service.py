@@ -73,6 +73,7 @@ class StreamHandle:
     reopen: object = None
     credentials: tuple | None = None
     include_usage: bool = False
+    is_disconnected: object = None
 
 @dataclass
 class CallResult:
@@ -368,7 +369,7 @@ class ChatService:
                                    exc.retry_after)
         else:
             delay = 0.15
-        await asyncio.sleep(delay)
+        await wait_for_retry(delay, handle.is_disconnected)
         try:
             return await reopen()
         except asyncio.CancelledError:
@@ -384,6 +385,7 @@ class ChatService:
         handle = await self._open_stream(payload, model=model, variant=variant, dialect=dialect,
                                          client_key=client_key, is_disconnected=is_disconnected,
                                          tried=tried)
+        handle.is_disconnected = is_disconnected
         stream_options = snapshot.get('stream_options')
         handle.include_usage = (dialect == 'openai' and isinstance(stream_options, dict)
                                 and stream_options.get('include_usage') is True)
