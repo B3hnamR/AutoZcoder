@@ -841,7 +841,9 @@ resolve_release() {
 
 verified_asset() { # <stage> <asset name>; sums already fetched
     local d="$1" name="$2" exp act
-    exp="$(awk -v n="$name" '$2==n {print $1}' "$d/checksums-linux.sha256")"
+    # A manifest uploaded from Windows can carry CRLF; without the strip awk
+    # compares "ZcodeGateway\r" and rejects every asset as malformed.
+    exp="$(awk -v n="$name" '{sub(/\r$/, "")} $2==n {print $1}' "$d/checksums-linux.sha256")"
     [[ "$exp" =~ ^[0-9a-f]{64}$ ]] || { bad "missing, duplicate or malformed checksum for ${name}"; return 1; }
     curl -fsSL --proto '=https' --proto-redir '=https' --max-time 600 --retry 3 \
         -o "$d/$name" "${RELEASE_BASE}/${name}" 2>>"$LOG_FILE" || return 1

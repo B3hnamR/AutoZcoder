@@ -419,6 +419,37 @@ if verified_asset "$PWD/stage" ZcodeGateway; then exit 91; fi
     assert all("/releases/download/v2.0.0/" in request for request in requests[1:])
 
 
+def test_release_checksum_manifest_tolerates_crlf(tmp_path):
+    # A manifest written on Windows ends lines with CRLF; awk must not compare
+    # the asset name with a trailing carriage return.
+    result = _shell(tmp_path, r'''
+LOG_FILE="$PWD/log"
+uname() { echo x86_64; }
+release_runtime_compatible() { :; }
+validate_gateway() { :; }
+curl() {
+    local out="" url="${@: -1}"
+    while (( $# )); do
+        if [[ "$1" == -o ]]; then out="$2"; shift; fi
+        shift
+    done
+    case "$url" in
+      */releases/latest) printf 'https://github.com/B3hnamR/AutoZcoder/releases/tag/v2.0.0' ;;
+      */checksums-linux.sha256)
+        printf '%s  ZcodeGateway\r\n%s  install-linux.sh\r\n' \
+          "$(printf binary | sha256sum | cut -d' ' -f1)" \
+          "$(printf '#!/bin/bash\n' | sha256sum | cut -d' ' -f1)" > "$out" ;;
+      */ZcodeGateway) printf binary > "$out" ;;
+      */install-linux.sh) printf '#!/bin/bash\n' > "$out" ;;
+      *) return 99 ;;
+    esac
+}
+mkdir stage
+stage_release "$PWD/stage"
+''')
+    assert result.returncode == 0, result.stderr
+
+
 def test_update_staging_failure_never_stops_or_changes_install(tmp_path):
     (tmp_path / "ZcodeGateway").write_text("original")
     result = _shell(tmp_path, r'''
