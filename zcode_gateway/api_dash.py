@@ -21,11 +21,11 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.background import BackgroundTask
 import yaml
 
-from .config import Config, apply_config_env
+from .config import Config, MANUAL_SOLVE_IP_SOURCES, apply_config_env
 from .deps import admin_key, get_state, internal_or_admin
 from .logbuffer import LogBuffer
 from .peer import peer_is_local
@@ -269,6 +269,9 @@ async def dash_capabilities(request: Request, key: str = Depends(admin_key)) -> 
     except Exception:
         zcode_app_present = False
 
+    from .manual_solve import find_chrome
+    chrome = find_chrome()
+
     return {
         "os": "windows" if windows else ("linux" if linux else sys.platform),
         "frozen": frozen,
@@ -289,6 +292,10 @@ async def dash_capabilities(request: Request, key: str = Depends(admin_key)) -> 
             "visible_browser": windows or has_display,
             "manual_captcha": windows or has_display,
             "xvfb": bool(xvfb),
+            # Card solving runs headless browsers on the gateway host; the
+            # dashboard is the only UI, so no display is needed.
+            "manual_solve": True,
+            "manual_solve_chrome": bool(chrome),
         },
         "notes": {
             "self_update": "" if (windows and frozen) else
@@ -303,6 +310,8 @@ async def dash_capabilities(request: Request, key: str = Depends(admin_key)) -> 
             "visible_browser": "" if (windows or has_display) else
                 ("This host has no display. Headless solving is used instead"
                  + (" (Xvfb is available for headed runs)." if xvfb else "; install Xvfb for headed runs.")),
+            "manual_solve_chrome": "" if chrome else
+                "Google Chrome is required for the manual solve browsers.",
         },
     }
 
@@ -1970,6 +1979,360 @@ async def auto_generate_action(request: Request, action: str, key: str = Depends
     except OSError:
         raise HTTPException(500, "Auto Generate state could not be saved") from None
     return _auto_public(controller, manager)
+
+
+# ---- manual solve (dashboard card solver) --------------------------------------------------------------
+
+def _solver_data_dir(state) -> Path:
+    """<accounts.dir parent>/manual-solve: the card solver's runtime state."""
+    return Path(state.cfg.accounts.dir).resolve().parent / "manual-solve"
+
+
+def _manual_solve(state):
+    """The manual-solve manager for this process, created lazily."""
+    from .manual_solve import ManualSolveManager
+    solver = getattr(state, "manual_solve", None)
+    if solver is not None:
+        return solver
+    generator = getattr(state, "generator", None)
+    if generator is not None:
+        python_exe = generator.python_exe
+        gen_dir = Path(generator.gen_dir)
+        mail_config = str(generator.mail_cfg_path)
+    else:
+        from .generator import resolve_python
+        gen_dir, _checked = _find_zcodeauto(state)
+        python_exe = resolve_python(state.cfg.generator.python_exe)
+        mail_config = str(_generator_data_dir(gen_dir) / "mail_config.json") if gen_dir else ""
+    try:
+        gateway_url, gateway_ca = state.cfg.server.child_connection()
+    except (ValueError, OSError) as exc:
+        raise HTTPException(409, f"invalid solver callback configuration: {exc}") from exc
+    solver = ManualSolveManager(
+        state.cfg.manual_solve, _solver_data_dir(state),
+        gateway_port=state.cfg.server.port, python_exe=python_exe,
+        generator_dir=str(gen_dir) if gen_dir else "", mail_config=mail_config,
+        gateway_url=gateway_url, gateway_token=state.internal_token,
+        gateway_ca=gateway_ca)
+    state.manual_solve = solver
+    return solver
+
+
+def _solver_python_ready(python_exe: str) -> bool:
+    """The solver needs PIL and Playwright from the generator environment."""
+    if not python_exe:
+        return False
+    import subprocess
+    from .generator import _child_kwargs
+    from .process_env import external_process_env
+    try:
+        return subprocess.run(
+            [python_exe, "-c", "import PIL, playwright"],
+            capture_output=True, timeout=20, env=external_process_env(),
+            **_child_kwargs()).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+SOLVER_SOURCE_LABELS = {"pool": "Proxy pool", "pin": "Pinned proxy",
+                        "psiphon": "Psiphon", "surfshark": "Surfshark"}
+_SOLVER_SOURCE_ORDER = ("psiphon", "surfshark", "pin", "pool")
+
+
+def _solver_source_exits(manager) -> dict[str, list[dict]]:
+    """Exit entries per IP source; the selector chips show these counts."""
+    from .psiphon import REGION_NAMES
+    sources: dict[str, list[dict]] = {source: [] for source in MANUAL_SOLVE_IP_SOURCES}
+    for source, tier in (("psiphon", 0), ("surfshark", 1)):
+        pool = getattr(manager, source, None)
+        if pool is None:
+            continue
+        try:
+            ready = pool.ready()
+        except Exception:
+            ready = []
+        for inst in ready:
+            if source == "psiphon":
+                label = f"Psiphon · {REGION_NAMES.get(inst.region, inst.region)} ({inst.region})"
+            else:
+                label = f"Surfshark · {pool.pick_label(inst)}"
+            sources[source].append({"proxy": f"socks5://127.0.0.1:{int(inst.port)}", "kind": "socks",
+                                    "key": f"{source}:{inst.region}:{int(inst.port)}",
+                                    "tier": tier, "label": label})
+    pin = str(getattr(manager, "pin_proxy", "") or "").strip()
+    if pin and "://" in pin:
+        kind = "socks" if pin.split("://", 1)[0].lower().startswith("socks") else "http"
+        host = pin.rsplit("@", 1)[-1]
+        sources["pin"].append({"proxy": pin, "kind": kind, "key": f"pin:{host}", "tier": 2,
+                               "label": f"Pinned proxy:{host[:24]}"})
+    pool_file = getattr(manager, "pool_file", None)
+    try:
+        lines = Path(pool_file).read_text(encoding="utf-8", errors="ignore").splitlines() if pool_file else []
+    except OSError:
+        lines = []
+    for line in lines:
+        proxy = line.strip()
+        if not proxy or proxy.startswith("#") or "://" not in proxy:
+            continue
+        kind = "socks" if proxy.split("://", 1)[0].lower().startswith("socks") else "http"
+        host = proxy.rsplit("@", 1)[-1]
+        sources["pool"].append({"proxy": proxy, "kind": kind, "key": f"pool:{host}", "tier": 2,
+                                "label": f"proxy:{host[:24]}"})
+    return sources
+
+
+def _solver_exits(manager, sources=None) -> list[dict]:
+    """Exit snapshot for the solver, limited to the selected IP sources.
+
+    Connected VPN exits come first, then the pinned proxy, then the proxy
+    pool; identical proxy URLs are handed over once.
+    """
+    selected = set(MANUAL_SOLVE_IP_SOURCES if sources is None else sources)
+    by_source = _solver_source_exits(manager)
+    exits: list[dict] = []
+    seen: set[str] = set()
+    for source in _SOLVER_SOURCE_ORDER:
+        if source not in selected:
+            continue
+        for entry in by_source[source]:
+            if entry["proxy"] in seen:
+                continue
+            seen.add(entry["proxy"])
+            exits.append(entry)
+    return exits
+
+
+def _solver_ip_status(state, manager) -> dict:
+    """Saved source selection plus live per-source counts for the chips."""
+    selected = list(getattr(state.cfg.manual_solve, "ip_sources", []) or [])
+    counts = {source: len({entry["proxy"] for entry in entries})
+              for source, entries in _solver_source_exits(manager).items()}
+    return {
+        "ip_sources": selected,
+        "ip_source_options": [
+            {"value": source, "label": SOLVER_SOURCE_LABELS[source],
+             "count": counts.get(source, 0), "available": counts.get(source, 0) > 0}
+            for source in MANUAL_SOLVE_IP_SOURCES
+        ],
+    }
+
+
+def _solver_preflight(state, manager, solver) -> None:
+    """First failure wins. Writes the exit snapshot the solver reads at start.
+
+    RAM is advisory only: the recommendation warns, it never blocks.
+    """
+    from .manual_solve import find_chrome, write_exits
+    if not solver.python_exe:
+        raise HTTPException(409, "Generator Python is not set up; open Environment setup")
+    if not _solver_python_ready(solver.python_exe):
+        raise HTTPException(
+            409, "The generator environment is missing PIL or Playwright; open Environment setup")
+    if not find_chrome():
+        raise HTTPException(409, "Install Google Chrome, then retry")
+    if not manager._mail_ready(dict(manager.mail_cfg)):
+        raise HTTPException(409, manager._MAIL_SETUP_REQUIRED)
+    selected = list(getattr(state.cfg.manual_solve, "ip_sources", []) or [])
+    exits = _solver_exits(manager, selected or None)
+    if not exits:
+        names = ", ".join(SOLVER_SOURCE_LABELS[source]
+                          for source in (selected or MANUAL_SOLVE_IP_SOURCES))
+        raise HTTPException(
+            409, f"No exits available from the selected IP sources: {names}. "
+                 "Connect one or add proxies.")
+    write_exits(solver.exits_path, exits)
+
+
+@router.get("/admin/dash/solver/status")
+async def solver_status(request: Request, key: str = Depends(admin_key)) -> dict:
+    state = get_state(request)
+    solver = _manual_solve(state)
+    status = await asyncio.to_thread(solver.status)
+    try:
+        manager = _generator(request)
+    except HTTPException:
+        manager = None
+    status.update(await asyncio.to_thread(_solver_ip_status, state, manager))
+    return status
+
+
+@router.get("/admin/dash/solver/config")
+async def solver_config(request: Request, key: str = Depends(admin_key)) -> dict:
+    state = get_state(request)
+    solver = _manual_solve(state)
+    status = await asyncio.to_thread(solver.status)
+    return {"port": status["config"]["port"], "pool_cap": status["config"]["pool_cap"],
+            "effective_pool_cap": status["effective_pool_cap"],
+            "ip_sources": list(getattr(state.cfg.manual_solve, "ip_sources", []) or [])}
+
+
+def _write_manual_solve_config(state, cfg_path: Path, **fields) -> None:
+    """Persist manual_solve.* into config.yaml after full-schema validation."""
+    raw = _read_config_raw(cfg_path)
+    if not raw:
+        raise HTTPException(
+            409, "config.yaml is missing or unparsable — fix or restore it before saving")
+    node = raw.get("manual_solve")
+    if not isinstance(node, dict):
+        node = raw["manual_solve"] = {}
+    node.update(fields)
+    try:
+        Config.model_validate(raw)
+    except ValueError as exc:
+        errors = exc.errors(include_input=False) if hasattr(exc, "errors") else []
+        detail = "; ".join(".".join(map(str, error["loc"])) + ": " + error["msg"]
+                           for error in errors)
+        raise HTTPException(400, "Configuration validation failed: " + (detail or "invalid value")) from None
+    _atomic_write_yaml(cfg_path, raw)
+
+
+@router.put("/admin/dash/solver/config")
+@_config_transaction
+async def solver_config_put(request: Request, body: dict = Body(...),
+                            key: str = Depends(admin_key)) -> dict:
+    state = get_state(request)
+    solver = _manual_solve(state)
+    cfg_path = _config_path(state)
+    if cfg_path is None:
+        raise HTTPException(400, "no writable config.yaml found")
+    unknown = sorted(set(body) - {"port", "pool_cap", "dry_run", "ip_sources"})
+    if unknown:
+        raise HTTPException(400, f"not editable: {', '.join(unknown)}")
+    current = state.cfg.manual_solve
+    port = body.get("port", current.port)
+    cap = body.get("pool_cap", current.pool_cap)
+    dry = body.get("dry_run", current.dry_run)
+    ip_sources = body.get("ip_sources", list(current.ip_sources or []))
+    if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
+        raise HTTPException(400, "port must be an integer 0-65535")
+    if isinstance(cap, bool) or not isinstance(cap, int) or not 0 <= cap <= 16:
+        raise HTTPException(400, "pool_cap must be an integer 0-16")
+    if not isinstance(dry, bool):
+        raise HTTPException(400, "dry_run must be a boolean")
+    if not isinstance(ip_sources, list) or any(not isinstance(source, str) for source in ip_sources):
+        raise HTTPException(400, "ip_sources must be a list of source names")
+    unknown_sources = sorted(set(ip_sources) - set(MANUAL_SOLVE_IP_SOURCES))
+    if unknown_sources:
+        raise HTTPException(409, "unknown IP sources: " + ", ".join(unknown_sources))
+    if len(set(ip_sources)) != len(ip_sources):
+        raise HTTPException(409, "ip_sources contains duplicates")
+    if solver.is_running() and port != current.port:
+        raise HTTPException(409, "stop Manual solve before changing its port")
+    fields = {"port": port, "pool_cap": cap, "dry_run": dry}
+    if "ip_sources" in body:
+        fields["ip_sources"] = ip_sources
+    await asyncio.to_thread(_write_manual_solve_config, state, cfg_path, **fields)
+    current.port, current.pool_cap, current.dry_run = port, cap, dry
+    current.ip_sources = ip_sources
+    effective = await asyncio.to_thread(solver.set_pool_cap, cap) if solver.is_running() \
+        else solver.effective_pool_cap()
+    return {"port": port, "pool_cap": cap, "effective_pool_cap": effective,
+            "ip_sources": ip_sources}
+
+
+@router.post("/admin/dash/solver/pool_cap")
+@_config_transaction
+async def solver_pool_cap(request: Request, body: dict = Body(...),
+                          key: str = Depends(admin_key)) -> dict:
+    state = get_state(request)
+    solver = _manual_solve(state)
+    cfg_path = _config_path(state)
+    if cfg_path is None:
+        raise HTTPException(400, "no writable config.yaml found")
+    raw_cap = body.get("cap")
+    if isinstance(raw_cap, bool) or not isinstance(raw_cap, int):
+        raise HTTPException(400, "cap must be an integer 0-16")
+    cap = max(1, min(16, raw_cap))
+    await asyncio.to_thread(_write_manual_solve_config, state, cfg_path, pool_cap=cap)
+    state.cfg.manual_solve.pool_cap = cap
+    effective = await asyncio.to_thread(solver.set_pool_cap, cap)
+    return {"ok": True, "cap": cap, "effective_pool_cap": effective}
+
+
+@router.post("/admin/dash/solver/start")
+async def solver_start(request: Request, key: str = Depends(admin_key)) -> dict:
+    state = get_state(request)
+    manager = _generator(request)
+    solver = _manual_solve(state)
+    await asyncio.to_thread(_solver_preflight, state, manager, solver)
+    status = await asyncio.to_thread(solver.start)
+    if status.get("state") == "failed":
+        raise HTTPException(409, status.get("detail") or "Manual solve could not start")
+    return status
+
+
+@router.post("/admin/dash/solver/stop")
+async def solver_stop(request: Request, key: str = Depends(admin_key)) -> dict:
+    from .manual_solve import SolverError
+    solver = _manual_solve(get_state(request))
+    try:
+        return await asyncio.to_thread(solver.stop)
+    except SolverError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+async def _solver_call(request: Request, method: str, path: str, body=None, timeout: int = 30):
+    """(status, content-type, raw body) from the running solver, or 503."""
+    from .manual_solve import SolverError
+    solver = _manual_solve(get_state(request))
+    try:
+        return await asyncio.to_thread(solver.request, method, path, body, timeout)
+    except SolverError as exc:
+        raise HTTPException(503, str(exc)) from None
+
+
+@router.get("/admin/dash/solver/state")
+async def solver_state(request: Request, key: str = Depends(admin_key)) -> JSONResponse:
+    code, _ctype, raw = await _solver_call(request, "GET", "/api/state")
+    if code != 200:
+        raise HTTPException(503, f"the solver answered {code}")
+    try:
+        return JSONResponse(json.loads(raw))
+    except ValueError:
+        raise HTTPException(502, "the solver returned an invalid state document") from None
+
+
+async def _solver_action(request: Request, path: str, body: dict, timeout: int = 30) -> JSONResponse:
+    code, _ctype, raw = await _solver_call(request, "POST", path, body, timeout)
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        payload = {"detail": raw.decode("utf-8", "replace")[:400]}
+    return JSONResponse(payload, status_code=code)
+
+
+@router.post("/admin/dash/solver/solve")
+async def solver_solve(request: Request, body: dict = Body(...),
+                       key: str = Depends(admin_key)) -> JSONResponse:
+    return await _solver_action(request, "/api/solve", body, timeout=60)
+
+
+@router.post("/admin/dash/solver/skip")
+async def solver_skip(request: Request, body: dict = Body(...),
+                      key: str = Depends(admin_key)) -> JSONResponse:
+    return await _solver_action(request, "/api/skip", body)
+
+
+@router.post("/admin/dash/solver/abandon")
+async def solver_abandon(request: Request, body: dict = Body(...),
+                         key: str = Depends(admin_key)) -> JSONResponse:
+    return await _solver_action(request, "/api/abandon", body)
+
+
+@router.get("/admin/dash/solver/img/{sid}/{pid}/{which}")
+async def solver_image(request: Request, sid: str, pid: str, which: str,
+                       key: str = Depends(admin_key)) -> Response:
+    from urllib.parse import quote
+    if which not in ("bg", "piece"):
+        raise HTTPException(400, "which must be bg or piece")
+    path = f"/img/{quote(sid, safe='')}/{quote(pid, safe='')}/{which}.png"
+    code, _ctype, raw = await _solver_call(request, "GET", path)
+    if code == 404:
+        raise HTTPException(404, "no such image")
+    if code != 200:
+        raise HTTPException(502, f"the solver answered {code}")
+    return Response(content=raw, media_type="image/png",
+                    headers={"Cache-Control": "private, max-age=31536000, immutable"})
 
 
 def _env_setup_shared(request: Request):

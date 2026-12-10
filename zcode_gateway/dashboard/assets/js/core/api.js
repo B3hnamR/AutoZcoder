@@ -48,7 +48,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request(path, { method = "GET", body, signal, headers } = {}) {
+async function request(path, { method = "GET", body, signal, headers, parse = "json" } = {}) {
   const opts = {
     method,
     signal,
@@ -82,6 +82,11 @@ async function request(path, { method = "GET", body, signal, headers } = {}) {
     throw new ApiError(detail, res.status);
   }
   if (res.status === 204) return null;
+  if (parse === "blob") {
+    const type = res.headers.get("content-type") || "";
+    if (type.includes("application/json")) throw new ApiError("expected binary data, got JSON", res.status);
+    return await res.blob();
+  }
   try { return await res.json(); } catch (_) { return null; }
 }
 
@@ -90,6 +95,8 @@ export const api = {
   post: (path, body, opts) => request(path, { ...opts, method: "POST", body: body ?? {} }),
   put: (path, body, opts) => request(path, { ...opts, method: "PUT", body: body ?? {} }),
   del: (path, opts) => request(path, { ...opts, method: "DELETE" }),
+  // Binary GET (captcha images): same auth and error handling, but the body is a Blob.
+  blob: (path, opts) => request(path, { ...opts, method: "GET", parse: "blob" }),
 };
 
 /** True when the current key (or none at all) is accepted. */

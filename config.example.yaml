@@ -69,3 +69,8 @@ generator:
   invite_code: "MT9GNDQ8"      # referral code claimed after signup ('' = off)
   socks_only: true              # legacy bool (proxy_types below overrides it)
   proxy_types: "socks"          # all | socks | socks5 | socks4 | http — pool scheme filter
+manual_solve:
+  port: 0        # 0 = pick a free port from 8811; the dashboard never talks to it directly
+  pool_cap: 0    # signup browsers: 0 = use the RAM recommendation, 1..16 = explicit override
+  dry_run: false # development only: skip finish_signup + consent (signup and banking still run)
+  ip_sources: [] # exits the solver may use: pool, pin, psiphon, surfshark ([] = all; no direct)

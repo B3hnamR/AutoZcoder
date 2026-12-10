@@ -186,6 +186,12 @@ async def lifespan(app: FastAPI):
                 await asyncio.to_thread(generator.shutdown)
             except Exception:
                 log.exception("generator shutdown failed")
+        manual_solve = getattr(app.state.app_state, "manual_solve", None)
+        if manual_solve is not None:
+            try:
+                await asyncio.to_thread(manual_solve.shutdown)
+            except Exception:
+                log.exception("manual solve shutdown failed")
         relay_manager._health_stop.set()
         login = getattr(app.state.app_state, "device_login", None)
         if login is not None and getattr(login, "_task", None) is not None:

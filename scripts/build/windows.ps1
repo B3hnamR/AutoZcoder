@@ -172,6 +172,7 @@ $buildArgs = @(
     "--add-data", "$(Join-Path $Here 'config.example.yaml');.",
     "--add-data", "$(Join-Path $Here 'assets');assets",
     "--add-data", "$(Join-Path $Here 'zcode_gateway/dashboard');zcode_gateway/dashboard",
+    "--add-data", "$(Join-Path $Here 'zcode_gateway/solve_app');zcode_gateway/solve_app",
     "--add-data", "$mailStage;mail-worker",
     "--add-data", "$genStage;generator",
     # bundled exit networks for Generator -> IP source (Psiphon + Surfshark's
