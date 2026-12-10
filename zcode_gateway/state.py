@@ -32,6 +32,7 @@ class AppState:
     updater: Any = None          # updater.UpdateChecker, wired in lifespan
     catalog: Any = None          # model_catalog.ModelCatalog, wired in lifespan
     generator: Any = None        # generator.GeneratorManager, lazily created
+    manual_solve: Any = None     # manual_solve.ManualSolveManager, lazily created
     relay_manager: Any = None    # relay_manager.RelayManager, wired in app setup
     # notification center: cross-thread event bus for the dashboard bell
     notifications: NotificationCenter = field(default_factory=NotificationCenter)

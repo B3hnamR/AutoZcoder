@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Literal, get_origin
 
 import yaml
-from pydantic import BaseModel, Field, ValidationError, model_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from .paths import DEFAULT_ZCODE_PROVIDERS, _zcode_providers
 from .registry import DEFAULT_ANTHROPIC_MODEL, DEFAULT_OPENAI_MODEL, Registry, is_retired_model
 from .zcode_device import default_device_mid
@@ -440,6 +440,32 @@ class ClaimsConfig(BaseModel):
     campaign_gate: bool = True
 
 
+MANUAL_SOLVE_IP_SOURCES = ("pool", "pin", "psiphon", "surfshark")
+
+
+class ManualSolveConfig(BaseModel):
+    """Dashboard card solver (zcode_gateway/solve_app)."""
+    # 0 = pick a free port from base 8811 at start; the dashboard never uses it directly.
+    port: int = Field(default=0, ge=0, le=65535)
+    # Signup browsers. 0 = use the RAM recommendation; 1..16 = explicit override.
+    pool_cap: int = Field(default=0, ge=0, le=16)
+    # Development/testing: skip finish_signup + consent (signup and banking still run).
+    dry_run: bool = False
+    # Which exits the solver may use; empty = all of MANUAL_SOLVE_IP_SOURCES.
+    # There is no "direct": the solver always sends its browsers through a proxy.
+    ip_sources: list[str] = Field(default_factory=list)
+
+    @field_validator("ip_sources")
+    @classmethod
+    def _known_ip_sources(cls, value: list[str]) -> list[str]:
+        unknown = [source for source in value if source not in MANUAL_SOLVE_IP_SOURCES]
+        if unknown:
+            raise ValueError("unknown IP sources: " + ", ".join(map(str, unknown)))
+        if len(set(value)) != len(value):
+            raise ValueError("duplicate IP sources")
+        return list(value)
+
+
 class Config(BaseModel):
     server: ServerConfig = Field(default_factory=ServerConfig)
     upstream: UpstreamConfig = Field(default_factory=UpstreamConfig)
@@ -449,6 +475,7 @@ class Config(BaseModel):
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     generator: GeneratorConfig = Field(default_factory=GeneratorConfig)
     claims: ClaimsConfig = Field(default_factory=ClaimsConfig)
+    manual_solve: ManualSolveConfig = Field(default_factory=ManualSolveConfig)
     store: StoreConfig = Field(default_factory=StoreConfig)
     update: UpdateConfig = Field(default_factory=UpdateConfig)
     desktop: DesktopConfig = Field(default_factory=DesktopConfig)

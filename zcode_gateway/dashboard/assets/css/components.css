@@ -60,6 +60,116 @@
 .auto-session-head .auto-actions { margin: 0 0 0 auto; }
 .auto-slots:empty { display: none; }
 
+/* Manual solve: the card solver's service row, captcha cards, finish queue. */
+.solve-view { min-width: 0; }
+.solve-service { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3) var(--s-5); }
+.solve-service__state { display: inline-flex; }
+.solve-service__meta { color: var(--fg-muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.solve-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
+.solve-service .solve-actions { margin-left: auto; }
+.solve-actions .btn { min-height: 32px; }
+.solve-note { margin: 0; color: var(--fg-muted); font-size: var(--text-sm); line-height: 1.5; overflow-wrap: anywhere; }
+.solve-warn { margin: var(--s-3) 0 0; color: var(--warn); font-size: var(--text-sm); line-height: 1.5; overflow-wrap: anywhere; }
+.solve-error { margin: var(--s-3) 0 0; color: var(--err); font-size: var(--text-sm); line-height: 1.5; overflow-wrap: anywhere; }
+.solve-loading { display: flex; flex-direction: column; gap: var(--s-3); margin-bottom: var(--s-5); }
+.solve-config { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: var(--s-5); margin-top: var(--s-5); }
+.solve-pool, .solve-port-field { min-width: 0; }
+.solve-pool__head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--s-2) var(--s-4); }
+.solve-pool__value { color: var(--fg); font-size: var(--text-sm); font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; }
+.solve-range { width: 100%; min-height: 44px; accent-color: var(--accent); cursor: pointer; }
+.solve-range:disabled { cursor: not-allowed; opacity: 0.5; }
+.solve-port { width: 100%; }
+.solve-pool .solve-actions { margin-top: var(--s-3); }
+.solve-help { margin-top: var(--s-4); }
+.solve-log-block { margin-top: var(--s-4); }
+.solve-log-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-3); color: var(--fg-muted); font-size: var(--text-sm); }
+.solve-log-pane { margin-top: var(--s-2); }
+.solve-log-pane[hidden] { display: none; }
+.solve-log-toggle[aria-expanded="false"] .solve-card__chevron { transform: rotate(-90deg); }
+
+.solve-section { display: flex; flex-direction: column; gap: var(--s-4); }
+.solve-section__head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-4); }
+.solve-section__title { margin: 0; font-size: var(--text-md); font-weight: var(--weight-semibold); }
+.solve-section__count { color: var(--fg-faint); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.solve-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); gap: var(--s-5); align-items: start; }
+.solve-slot { min-width: 0; }
+/* A released slot keeps its space so the remaining cards never move, but it
+   is invisible: no dummy card, no dashed box. */
+.solve-slot.is-empty { border: 0; background: transparent; }
+.solve-card { display: flex; flex-direction: column; gap: var(--s-3); min-width: 0; padding: var(--s-5); border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); }
+.solve-card:focus-visible { box-shadow: var(--focus-ring); }
+.solve-card.is-stale { background: var(--surface-2); border-color: var(--border-subtle); }
+.solve-card__head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s-4); }
+.solve-card__id { min-width: 0; }
+.solve-card__email { color: var(--fg); font-size: var(--text-sm); }
+.solve-card__name { margin-top: var(--s-1); }
+.solve-card__meta { display: flex; flex: none; flex-direction: column; align-items: flex-end; gap: var(--s-2); }
+.solve-card__state { display: inline-flex; padding: 0; border: 0; border-radius: var(--r-sm); background: none; color: inherit; font: inherit; cursor: pointer; }
+.solve-card__state:hover { opacity: 0.85; }
+.solve-card__state:focus-visible { box-shadow: var(--focus-ring); }
+.solve-card__age { color: var(--fg-faint); }
+.solve-card__age.text-warn { color: var(--warn); }
+.solve-card__sub { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-4); color: var(--fg-faint); }
+.solve-card__err:empty { display: none; }
+.solve-card__err { color: var(--err); }
+.solve-card__result { min-height: 1.2em; font-size: var(--text-sm); line-height: 1.5; overflow-wrap: anywhere; }
+.solve-card__result--ok { color: var(--ok); }
+.solve-card__result--warn { color: var(--warn); }
+.solve-card__result--bad { color: var(--err); }
+
+.solve-stage { position: relative; width: 100%; max-width: 100%; overflow: hidden; border-radius: var(--r-md); background: var(--bg-sunken); touch-action: none; user-select: none; }
+.solve-stage__bg { display: block; width: 100%; height: 100%; }
+/* Kept for pages still holding an older cached view script that renders the
+   piece in a stage-sized layer; harmless for the current markup. */
+.solve-stage__layer { position: absolute; inset: 0; pointer-events: none; }
+.solve-piecewrap { position: absolute; overflow: hidden; cursor: grab; touch-action: none; will-change: transform; }
+.solve-piecewrap:active { cursor: grabbing; }
+.solve-stage__piece { position: absolute; display: block; max-width: none; max-height: none; pointer-events: none; }
+.solve-stage__guide { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--accent); opacity: 0.65; pointer-events: none; }
+.solve-stage__hint { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: var(--s-5); color: var(--fg-muted); font-size: var(--text-sm); text-align: center; pointer-events: none; }
+.solve-stage__hint[hidden] { display: none; }
+.solve-placeholder { display: flex; align-items: center; justify-content: center; min-height: 110px; padding: var(--s-5); border: 1px dashed var(--border); border-radius: var(--r-md); color: var(--fg-muted); font-size: var(--text-sm); text-align: center; }
+
+/* Fine-tune arrow: a separate draggable handle under the puzzle, for the
+   last few pixels the piece drag is too coarse for. */
+.solve-fine { position: relative; height: 26px; border: 1px solid var(--border);
+  border-radius: 999px; background: var(--surface-2); }
+.solve-fine__arrow { position: absolute; top: 2px; left: 0; display: flex;
+  align-items: center; justify-content: center; width: 34px; height: 20px;
+  border-radius: 999px; background: var(--accent); color: #fff; font-size: 10px;
+  cursor: ew-resize; touch-action: none; user-select: none; }
+.solve-fine__arrow:focus-visible { box-shadow: var(--focus-ring); }
+.solve-fine__grip { pointer-events: none; }
+
+.solve-card__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
+.solve-toggle { display: inline-flex; align-items: center; gap: var(--s-1); min-height: 32px; padding: 0 var(--s-2); border: 1px solid transparent; border-radius: var(--r-sm); background: none; color: var(--fg-faint); font-size: var(--text-xs); cursor: pointer; }
+.solve-toggle:hover { border-color: var(--border-subtle); background: var(--surface-hover); color: var(--fg); }
+.solve-toggle:focus-visible { box-shadow: var(--focus-ring); }
+.solve-card__chevron { transition: transform 120ms ease; }
+.solve-card.is-expanded .solve-card__chevron { transform: rotate(180deg); }
+.solve-timeline { display: flex; flex-direction: column; gap: var(--s-2); margin: 0; padding: var(--s-3) var(--s-4); list-style: none; border: 1px solid var(--border-subtle); border-radius: var(--r-md); background: var(--bg-sunken); }
+.solve-timeline[hidden] { display: none; }
+.solve-timeline__row { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-3); font-size: var(--text-xs); }
+.solve-timeline__state { color: var(--fg); font-weight: var(--weight-semibold); }
+.solve-timeline__when { color: var(--fg-faint); }
+.solve-timeline__error { flex-basis: 100%; color: var(--err); overflow-wrap: anywhere; }
+.solve-card__row .btn { min-height: 44px; }
+.solve-kbd { margin-left: var(--s-2); padding: 0 var(--s-2); border: 1px solid var(--border); border-radius: var(--r-sm); color: var(--fg-faint); font-size: var(--text-xs); }
+.solve-dx { margin-left: auto; color: var(--fg-faint); font-size: var(--text-xs); white-space: nowrap; }
+.solve-dx__val { color: var(--fg); font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; }
+
+.solve-fq { max-height: 320px; overflow: auto; }
+.solve-fq[hidden] { display: none; }
+.solve-history { display: flex; flex-direction: column; gap: var(--s-1); max-height: 200px; overflow: auto; color: var(--fg-muted); font-size: var(--text-xs); overflow-wrap: anywhere; }
+.solve-history:empty { display: none; }
+.solve-session { margin: 0; color: var(--fg-muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
+
+@media (max-width: 720px) {
+  .solve-config { grid-template-columns: minmax(0, 1fr); }
+  .solve-service .solve-actions { margin-left: 0; }
+  .solve-card { padding: var(--s-4); }
+}
+
 /* Email setup: inbox status, saved domains, then the setup form. */
 .doctor { max-width: 70rem; }
 .doctor-summary {

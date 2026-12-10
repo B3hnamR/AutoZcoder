@@ -139,6 +139,7 @@ VPN_ARGS+=(
     --hidden-import fastapi.staticfiles \
     --add-data "$ROOT/config.example.yaml:." \
     --add-data "$ROOT/zcode_gateway/dashboard:zcode_gateway/dashboard" \
+    --add-data "$ROOT/zcode_gateway/solve_app:zcode_gateway/solve_app" \
     --add-data "$MAIL_STAGE:mail-worker" \
     --add-data "$GEN_STAGE:generator" \
     --add-binary "$ROOT/$MINT_BIN:captcha-mint" \

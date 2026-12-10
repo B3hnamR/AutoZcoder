@@ -25,6 +25,8 @@ const SECTIONS = [
     { title: "Generator", icon: "bolt", children: [
       { name: "generator", title: "Manual signup", poll: 3000, load: () => import("./views/generator.js") },
       { name: "generator/auto", title: "Auto Generate", poll: 3000, load: () => import("./views/auto-generate.js") },
+      { name: "generator/manual-solve", title: "Manual solve", poll: 1500,
+        load: () => import("./views/manual-solve.js") },
       { name: "generator/mail", title: "Email setup", load: () => import("./views/generator/mail.js") },
     ] },
     { title: "IP Routes", icon: "swap", children: [
