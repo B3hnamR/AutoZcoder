@@ -10,9 +10,16 @@ GEN = Path(__file__).resolve().parent.parent / "generator"
 if str(GEN) not in sys.path:
     sys.path.insert(0, str(GEN))
 
-import main as gen_main  # noqa: E402
-
 from zcode_gateway.generator import GeneratorManager  # noqa: E402
+
+
+def _worker():
+    # generator/main.py imports Playwright at module level. ci.yml installs
+    # neither, so an unguarded import here stops collection for the whole
+    # suite; only the three worker tests below need it.
+    pytest.importorskip("playwright.sync_api")
+    import main as gen_main  # noqa: E402
+    return gen_main
 
 
 # --------------------------------------------------------------------------- #
@@ -20,6 +27,7 @@ from zcode_gateway.generator import GeneratorManager  # noqa: E402
 # --------------------------------------------------------------------------- #
 
 def test_worker_records_a_blocked_domain_once(tmp_path, monkeypatch):
+    gen_main = _worker()
     monkeypatch.setenv("ZAI_OUTPUT_DIR", str(tmp_path))
     gen_main._remember_blocked_domain("Example.COM")
     gen_main._remember_blocked_domain("example.com")
@@ -29,6 +37,7 @@ def test_worker_records_a_blocked_domain_once(tmp_path, monkeypatch):
 
 
 def test_worker_block_is_a_published_category():
+    gen_main = _worker()
     result = gen_main._auto_result("email_domain_blocked", "a@blocked.test")
     assert result["category"] == "email_domain_blocked"
     assert "EMAIL_DOMAIN_BLOCKED" in result["message"] or "refuses" in result["message"]
@@ -36,6 +45,7 @@ def test_worker_block_is_a_published_category():
 
 
 def test_worker_block_without_output_dir_is_safe(monkeypatch):
+    gen_main = _worker()
     monkeypatch.delenv("ZAI_OUTPUT_DIR", raising=False)
     gen_main._remember_blocked_domain("example.com")   # must not raise
 
