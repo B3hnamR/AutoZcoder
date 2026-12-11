@@ -295,3 +295,11 @@
 - طبق قوانین اسکیل: brag-plan.md (لحن polished، ۵ صحنه ۲۱ ثانیه، کات روی بیت 96BPM)، video.html (رندر pure-function-of-time با فریم‌های پروژه)، ۶۳۰ فریم PNG با Playwright، موسیقی سینتی‌سایز‌شده D-minor 96BPM با SFX روی کات‌ها (audio.wav)، مونتاژ ffmpeg → brag.mp4 (630 فریم، 1080p30، AAC) + brag.jpg پوستر (فریم 177 = صحنه ۲).
 - باگ‌ها: مسیر تصاویر work/ دوبل شد (work/work)، و ID-selector های صحنه‌ها rule `.scene{display:none}` را می‌شکستند → همه به `.scene.on#sx` اسکوپ شدند.
 - خروجی: `brag-output/` = brag-plan.md، brag.mp4 (2.6MB، ۲۱ ثانیه)، brag.jpg، share-copy.txt، work/ (فریم‌ها و استیل‌ها).
+
+### 2026-12-11 12:30 — ادغام upstream 3.1.0 + نصب مجدد
+- 34 کامیت upstream (`021d883..7173e54`) وارد برنچ `integrate-upstream-3.1` شد؛ ۵ تداخل (boot.js، doctor.js، mail.js، setup.js، تست داشبورد) دستی حل شد.
+- Doctor قدیمی به `/admin/dash/doctor/legacy` منتقل شد تا route=new readiness API upstream (3.1.0) بماند؛ endpoint های Safe Mode و accounts-folder حفظ شدند. doctor.js با UI قدیمیasma + دکمه «Install or repair generator tools» و خواندن readiness/new API بازسازی شد.
+- تست کامل: `1751 passed, 145 skipped` (بدون dashboard-playwright) + `63 passed` تست‌های الحاقی + 74 تست dashboard collect شد.
+- Setup 3.1.0 ساخته شد: `.local/dist/ZcodeGateway-Setup-3.1.0.exe` (SHA256 `c87aa6de488d8907…`) و exe پرتابل (`78ba68c609bd5ed8…`).
+- نصب machine-wide با /SILENT به دلیل/ethernet admin رد شد (exit=1)؛ نصب per-user با `/SILENT /CURRENTUSER` موفق (exit=0) → `%LOCALAPPDATA%\Programs\Zcode Gateway\ZcodeGateway.exe`. هش exe با بیلد یکی است. 178 اکانت و تنظیمات ایمیل دستنخورده.
+- تست زنده: health 200، version 3.1.0، Doctor بدون نقص، start worker موفق؛ لاگ تا `finish_signup -> 200` و صدور token رفت. سپس WorkBuddy safe-delete hook پاکسازی پروفایل مرورگر worker را مسدود کرد (`SAFE_DELETE_BULK_CONFIRM_REQUIRED`) — مربوط به اجرای اپ از داخل محیط WorkBuddy است، نه باگ 3.1.0. اپ متوقف شد تا اسماعیل از Start Menu اجرا کند.
