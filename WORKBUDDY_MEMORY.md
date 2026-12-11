@@ -303,3 +303,9 @@
 - Setup 3.1.0 ساخته شد: `.local/dist/ZcodeGateway-Setup-3.1.0.exe` (SHA256 `c87aa6de488d8907…`) و exe پرتابل (`78ba68c609bd5ed8…`).
 - نصب machine-wide با /SILENT به دلیل/ethernet admin رد شد (exit=1)؛ نصب per-user با `/SILENT /CURRENTUSER` موفق (exit=0) → `%LOCALAPPDATA%\Programs\Zcode Gateway\ZcodeGateway.exe`. هش exe با بیلد یکی است. 178 اکانت و تنظیمات ایمیل دستنخورده.
 - تست زنده: health 200، version 3.1.0، Doctor بدون نقص، start worker موفق؛ لاگ تا `finish_signup -> 200` و صدور token رفت. سپس WorkBuddy safe-delete hook پاکسازی پروفایل مرورگر worker را مسدود کرد (`SAFE_DELETE_BULK_CONFIRM_REQUIRED`) — مربوط به اجرای اپ از داخل محیط WorkBuddy است، نه باگ 3.1.0. اپ متوقف شد تا اسماعیل از Start Menu اجرا کند.
+
+### 2026-12-11 12:40 — انتشار 3.1.0 روی ریپوی مستقل
+- ریپوی `Esmail-sarhadi/zcode-gateway`: برنچ `release/3.1.0` (سورس کامل 3.1.0)، Release `v3.1.0` با Setup و Portable، لینک \\
+  https://github.com/Esmail-sarhadi/zcode-gateway/releases/tag/v3.1.0
+- README و سایت (site-pages) هم لینک‌های دانلود و هشها را به 3.1.0 updating شدند.
+- لینک دانلود Setup با curl بررسی شد (302→200).
