@@ -575,10 +575,12 @@ async def check_balance(request: Request, account_id: str,
             "plans": account.notes.get("plans", [])}
 
 
-@router.post("/pool/reload")
-async def reload_pool(request: Request, key: str = Depends(admin_key)) -> dict:
-    """Re-read the credential source (e.g. providers.json after a desktop login)."""
-    state = get_state(request)
+async def reload_pool_from_disk(state) -> dict:
+    """Re-read the credential source and reconcile the in-memory pool.
+
+    Shared by the HTTP endpoint and the Auto Generate finish hook so a
+    qualified account is always visible in the dashboard at session end.
+    """
     try:
         # providers.json can be large and AV-scanned; keep it off the loop
         accounts = await asyncio.to_thread(load_accounts, state.cfg.accounts)
@@ -598,9 +600,6 @@ async def reload_pool(request: Request, key: str = Depends(admin_key)) -> dict:
         if existing is None:
             await state.pool.upsert(account)
             added += 1
-            # populate balance/plan immediately: the GUI (and quota_aware
-            # routing) should see fresh data on import, not after the 300s
-            # background poller. Best-effort — upstream may be unreachable.
             try:
                 await state.tokens.check_account(account)
             except Exception:
@@ -610,9 +609,6 @@ async def reload_pool(request: Request, key: str = Depends(admin_key)) -> dict:
             except Exception:
                 pass
         elif account.access_token != existing.access_token or account.expires_at > existing.expires_at:
-            # mutate under the account's refresh lock: writing the fields
-            # directly raced concurrent requests building headers and any
-            # in-flight token refresh
             adopted = await state.tokens.apply_credentials(
                 existing,
                 access_token=account.access_token,
@@ -623,9 +619,6 @@ async def reload_pool(request: Request, key: str = Depends(admin_key)) -> dict:
             if not adopted:
                 continue
             updated += 1
-            # re-settle plan/balance too — a re-exported snapshot after a plan
-            # change (e.g. Global Build issued) must surface here, otherwise the
-            # dashboard keeps showing the stale plan until the poller catches up
             try:
                 await state.tokens.check_account(existing)
             except Exception:
@@ -636,6 +629,12 @@ async def reload_pool(request: Request, key: str = Depends(admin_key)) -> dict:
                 pass
     return {"loaded": len(accounts), "added": added, "updated": updated,
             "pool": await state.pool.snapshot()}
+
+
+@router.post("/pool/reload")
+async def reload_pool(request: Request, key: str = Depends(admin_key)) -> dict:
+    """Re-read the credential source (e.g. providers.json after a desktop login)."""
+    return await reload_pool_from_disk(get_state(request))
 
 
 @router.post("/pool/persist")

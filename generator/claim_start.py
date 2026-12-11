@@ -114,7 +114,8 @@ def _run_sidecar(argv, env):
                 raise OSError('cannot create owned sidecar job')
         child = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                 creationflags=(0x4 if os.name == 'nt' else 0),
+                                 creationflags=((0x4 | getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                                                if os.name == 'nt' else 0),
                                  start_new_session=(os.name != 'nt'))
         if job and not kernel.AssignProcessToJobObject(job, int(child._handle)):
             raise OSError('cannot assign sidecar to owned job')

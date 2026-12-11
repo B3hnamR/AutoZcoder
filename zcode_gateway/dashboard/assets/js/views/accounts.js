@@ -1,6 +1,6 @@
 // Accounts: the pool table, per-account actions, and the Zcode login flow.
 
-import { el, fill, $$ } from "../core/dom.js";
+import { el, fill, $$, copyText } from "../core/dom.js";
 import { api } from "../core/api.js";
 import { toast, confirmDialog } from "../core/toast.js";
 import { card, table, toolbar, searchBox, button, stateBadge, badge, metric } from "../core/ui.js";
@@ -284,7 +284,7 @@ function applyFilter(root) {
   if (none) none.hidden = !(total > 0 && shown === 0);
 }
 
-function render(root, accounts, pool, reload, signal, actions, campaign = {}, models) {
+function render(root, accounts, pool, reload, signal, actions, campaign = {}, models, folder = null) {
   const rows = accounts.map((a) => Object.assign(a, {
     __searchText: [a.email, a.id, a.state, a.source, ...(a.capped_models || [])]
       .filter(Boolean).join(" ").toLowerCase(),
@@ -325,6 +325,20 @@ function render(root, accounts, pool, reload, signal, actions, campaign = {}, mo
   const bar = toolbar([
     button({ label: "Login with Zcode", icon: "key", variant: "primary", onClick: () => loginWithZcode(reload, signal) }),
     button({ label: "Import account", icon: "key", onClick: () => importJwt(reload) }),
+    button({ label: "Import folder", icon: "file", title:
+      "Copy snapshot .txt files from an existing accounts folder into this install",
+      onClick: async () => {
+        const path = window.prompt("Folder that contains the account .txt snapshots:", folder?.path || "");
+        if (!path) return;
+        try {
+          const result = await api.post("/admin/dash/accounts/import-folder", { path });
+          toast("Imported " + result.copied + " snapshot(s)"
+                + (result.skipped ? ", skipped " + result.skipped + " older" : "")
+                + (result.invalid ? ", ignored " + result.invalid + " invalid" : ""),
+                result.copied ? "ok" : "warn");
+          await reload(true);
+        } catch (error) { toast("Import folder failed: " + error.message, "err"); }
+      } }),
     button({ label: "Copy all accounts", icon: "copy", onClick: copyAllAccountsForSharing }),
     // No desktop Zcode app on a server: the import would always 404.
     gate(button({ label: "Import from app", icon: "copy", onClick: () => importFromApp(reload) }), "import_from_app"),
@@ -419,7 +433,23 @@ function render(root, accounts, pool, reload, signal, actions, campaign = {}, mo
     flush: true,
   });
 
-  fill(root, el("div", { class: "stack" }, [summary, quotaTotals, bar, tableCard]));
+  const folderBar = el("div", { class: "accounts-folder" }, [
+    el("span", { class: "accounts-folder__label", text: "Accounts folder" }),
+    el("code", { class: "mono accounts-folder__path", text: folder?.path || "not resolved yet",
+                  title: folder?.path || "" }),
+    el("span", { class: "badge badge--info", text: (folder?.count ?? 0) + " file(s)" }),
+    el("span", { class: "spacer" }),
+    button({ label: "Copy path", variant: "quiet",
+             onClick: () => copyText(folder?.path || "").then(() => toast("Folder path copied", "ok")) }),
+    button({ label: "Open folder", variant: "quiet", disabled: !folder?.exists,
+             onClick: async () => {
+               try { await api.post("/admin/dash/accounts-folder/open", {});
+                     toast("Opened accounts folder", "ok"); }
+               catch (error) { toast("Could not open folder: " + error.message, "err"); }
+             } }),
+  ]);
+
+  fill(root, el("div", { class: "stack" }, [summary, quotaTotals, bar, folderBar, tableCard]));
   applyFilter(root);
 }
 
@@ -443,10 +473,11 @@ export async function mount({ root, signal }) {
   const load = async (force = false) => {
     if (signal.aborted || (actions.busy && !force)) return;
     const version = ++requestVersion;
-    const [accs, pool, campaign] = await Promise.all([
+    const [accs, pool, campaign, folder] = await Promise.all([
       api.get("/admin/accounts", { signal }),
       api.get("/admin/pool/state", { signal }),
       api.get("/admin/accounts/campaign_window", { signal }).catch(() => ({ gate: false })),
+      api.get("/admin/dash/accounts-folder", { signal }).catch(() => null),
     ]);
     if (signal.aborted || version !== requestVersion || (actions.busy && !force)) return;
     // Do not rebuild while the user is typing in the filter box.
@@ -455,7 +486,8 @@ export async function mount({ root, signal }) {
     if (!force && filtering) {
       return;
     }
-    render(root, accs.accounts || [], pool || {}, load, signal, actions, campaign || {}, accs.models);
+    render(root, accs.accounts || [], pool || {}, load, signal, actions,
+           campaign || {}, accs.models, folder);
     if (filtering) root.querySelector('input[type="search"]')?.focus({ preventScroll: true });
   };
 

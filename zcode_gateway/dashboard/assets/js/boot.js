@@ -18,6 +18,8 @@ let signedIn = false;
 // Order here is the order in the sidebar.
 const SECTIONS = [
   { group: "Operate", items: [
+    { name: "overview", title: "Overview", icon: "home", poll: 10000,
+      load: () => import("./views/overview.js") },
     { name: "accounts", title: "Accounts", icon: "accounts", poll: 6000,
       load: () => import("./views/accounts.js") },
     { name: "models", title: "Models", icon: "models", poll: 8000,
@@ -47,7 +49,8 @@ const SECTIONS = [
       load: () => import("./views/logs.js") },
   ]},
   { group: "Configure", items: [
-    { name: "doctor", title: "Doctor", icon: "help", load: () => import("./views/doctor.js") },
+    { name: "doctor", title: "Config Doctor", icon: "help", poll: 0,
+      load: () => import("./views/doctor.js") },
     { name: "settings", title: "Settings", icon: "settings", poll: 0,
       load: () => import("./views/settings.js") },
     { name: "guide", title: "Guide", icon: "help", poll: 0,
@@ -159,7 +162,7 @@ function wireLogin(onSuccess) {
     const previous = getKey();
     setKey(input.value);
     btn.disabled = true;
-    btn.textContent = "Checking…";
+    btn.setAttribute("aria-busy", "true");
     if (await probe()) {
       input.value = "";
       $("#login-error").hidden = true;
@@ -173,7 +176,19 @@ function wireLogin(onSuccess) {
       input.select();
     }
     btn.disabled = false;
-    btn.textContent = "Continue";
+    btn.removeAttribute("aria-busy");
+  });
+
+  const reveal = $("#login-reveal");
+  fill(reveal, icon(ICONS.eye, 14));
+  reveal.addEventListener("click", () => {
+    const input = $("#login-key");
+    const show = input.type === "password";
+    input.type = show ? "text" : "password";
+    reveal.setAttribute("aria-label", show ? "Hide admin key" : "Show admin key");
+    reveal.title = show ? "Hide key" : "Show key";
+    fill(reveal, icon(show ? ICONS.eyeOff : ICONS.eye, 14));
+    input.focus();
   });
 }
 
@@ -181,8 +196,19 @@ function wireLogin(onSuccess) {
 
 function wireChrome() {
   const themeBtn = $("#theme-toggle");
-  const paintTheme = () => fill(themeBtn, icon(theme.current() === "dark" ? ICONS.sun : ICONS.moon));
+  const themeSelect = $("#theme-select");
+  if (themeSelect) {
+    for (const [value, label] of Object.entries(theme.LABELS)) {
+      themeSelect.add(new Option(label, value));
+    }
+  }
+  const paintTheme = () => {
+    fill(themeBtn, icon(theme.isLight() ? ICONS.moon : ICONS.sun));
+    if (themeSelect) themeSelect.value = theme.current();
+    themeBtn.title = "Theme: " + theme.LABELS[theme.current()] + " — click to cycle";
+  };
   themeBtn.addEventListener("click", () => { theme.toggle(); paintTheme(); });
+  themeSelect?.addEventListener("change", () => { theme.apply(themeSelect.value); paintTheme(); });
   paintTheme();
 
   fill($("#btn-refresh"), icon(ICONS.refresh));

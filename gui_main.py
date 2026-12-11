@@ -416,6 +416,8 @@ def _start_windows_window(url: str, origin: str, desktop, startup: _DesktopStart
 
 def main() -> None:
     global _server, _server_error
+    from zcode_gateway.process_env import normalize_no_proxy
+    normalize_no_proxy()
     _server = None
     _server_error = None
     _server_failed.clear()

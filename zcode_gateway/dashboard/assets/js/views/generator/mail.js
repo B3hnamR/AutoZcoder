@@ -200,6 +200,9 @@ export function createMailCard() {
       multi && !m.rotate && !isActive
         ? button({ label: "Use for signups", disabled: busy(),
                    onClick: () => setActive(domain) })
+        : multi && m.rotate && !isActive
+        ? button({ label: "Use first", variant: "quiet", disabled: state.deploying,
+                   onClick: () => setActive(domain) })
         : null,
       !done && !review
         ? button({ label: "Route this domain", variant: "primary", disabled: busy(),
