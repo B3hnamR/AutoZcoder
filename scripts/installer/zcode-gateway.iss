@@ -13,7 +13,7 @@
 ;   * AppMutex matches gui_main.MUTEX_NAME so Setup can close a running copy.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "3.0.0"
+  #define MyAppVersion "3.1.0"
 #endif
 
 #define MyAppName "Zcode Gateway"
