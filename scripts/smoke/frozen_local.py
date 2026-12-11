@@ -52,7 +52,32 @@ def main():
                 assert "/dash/assets/js/boot.js" in dashboard.text
                 assert client.get("/dash/assets/js/views/generator/mail.js").status_code == 200
                 assert client.get("/dash/assets/js/views/accounts-jwt.js").status_code == 200
-                assert client.get("/admin/dash/settings", headers=headers).status_code == 200
+                settings = client.get("/admin/dash/settings", headers=headers)
+                assert settings.status_code == 200
+                assert "# Discuss Before Diverging" in settings.json()["reasoning_guidance"]
+                assert "# Execution Pace" in settings.json()["execution_pacing_guidance"]
+                policy = settings.json()["effective"]["models"]["glm54_reasoning"]
+                assert policy == {"enabled": False, "max_effort": "high",
+                                  "thinking_history": "follow_client", "discuss_before_diverging": False,
+                                  "execution_pacing": False}
+                changed = client.put("/admin/dash/settings", headers=headers, json={"values": {
+                    "models.glm54_reasoning.enabled": True,
+                    "models.glm54_reasoning.max_effort": "low",
+                    "models.glm54_reasoning.thinking_history": "clear",
+                    "models.glm54_reasoning.discuss_before_diverging": True,
+                    "models.glm54_reasoning.execution_pacing": True,
+                }})
+                assert changed.status_code == 200, changed.text[:200]
+                assert changed.json()["restart_required"] is False
+                policy = client.get("/admin/dash/settings", headers=headers).json()["effective"]["models"]["glm54_reasoning"]
+                assert policy == {"enabled": True, "max_effort": "low",
+                                  "thinking_history": "clear", "discuss_before_diverging": True,
+                                  "execution_pacing": True}
+                js = client.get("/dash/assets/js/views/settings.js")
+                assert js.status_code == 200 and "GLM-5.4 Reasoning Controls" in js.text
+                for asset in ("views/doctor.js", "core/activity.js"):
+                    assert client.get("/dash/assets/js/" + asset).status_code == 200
+                assert client.get("/admin/dash/activity", headers=headers).status_code == 200
                 status = client.get("/admin/dash/generator/status", headers=headers)
                 assert status.status_code == 200, status.text[:200]
                 assert "error" not in status.json(), status.text[:200]
@@ -63,7 +88,7 @@ def main():
                 assert client.get("/dash", headers={"Host": "rebound.invalid"}).status_code == 400
                 assert client.post("/admin/dash/shutdown", headers=headers).status_code == 200
             assert child.wait(timeout=15) == 0, "frozen binary did not shut down cleanly"
-            print("PASS: frozen startup, bundled UI, generator, Host/auth, and graceful shutdown")
+            print("PASS: frozen startup, bundled UI, live reasoning controls, prompt preview, generator, Host/auth, and graceful shutdown")
         except Exception:
             log.flush()
             log.seek(0)

@@ -841,7 +841,9 @@ resolve_release() {
 
 verified_asset() { # <stage> <asset name>; sums already fetched
     local d="$1" name="$2" exp act
-    exp="$(awk -v n="$name" '$2==n {print $1}' "$d/checksums-linux.sha256")"
+    # A manifest uploaded from Windows can carry CRLF; without the strip awk
+    # compares "ZcodeGateway\r" and rejects every asset as malformed.
+    exp="$(awk -v n="$name" '{sub(/\r$/, "")} $2==n {print $1}' "$d/checksums-linux.sha256")"
     [[ "$exp" =~ ^[0-9a-f]{64}$ ]] || { bad "missing, duplicate or malformed checksum for ${name}"; return 1; }
     curl -fsSL --proto '=https' --proto-redir '=https' --max-time 600 --retry 3 \
         -o "$d/$name" "${RELEASE_BASE}/${name}" 2>>"$LOG_FILE" || return 1
@@ -1073,9 +1075,10 @@ cfg_set_generator() { # cfg_set_generator <key> <yaml-value>
 
 # the nine modules the generator imports (generator/requirements.txt)
 _gen_pip() { # _gen_pip <venv python>
-    run_tool_user "$1" -m pip install --disable-pip-version-check playwright opencv-python-headless \
-        Pillow numpy requests urllib3 certifi PySocks \
-        && run_tool_user "$1" -m pip install --disable-pip-version-check ddddocr   # tightest pins: last
+    # version ranges: keep in sync with GEN_PIP_SPECS in zcode_gateway/generator.py
+    run_tool_user "$1" -m pip install --disable-pip-version-check \
+        'playwright>=1.60,<2' 'opencv-python-headless>=4.8,<6' 'Pillow>=10,<14' 'numpy>=1.26,<3' 'requests>=2.31,<3' 'urllib3>=2,<3' 'certifi>=2024.2.2' 'PySocks>=1.7.1,<2' \
+        && run_tool_user "$1" -m pip install --disable-pip-version-check 'ddddocr>=1.5.6,<1.7'   # tightest pins: last
 }
 _gen_verify() { # _gen_verify <venv python>
     run_tool_user "$1" - <<'PY'
@@ -1461,7 +1464,9 @@ EOF
             else CURRENT_ACME_HOST="$SERVER_IP"; fi
         fi
     else
-        [[ "${ZGW_SKIP_SYSTEMD:-0}" == 1 ]] || systemctl stop "$SERVICE" || true
+        if [[ "${ZGW_SKIP_SYSTEMD:-0}" != 1 ]] && systemctl is-active --quiet "$SERVICE"; then
+            systemctl stop "$SERVICE" || fail "could not stop the gateway service before TLS setup"
+        fi
         apply_tls "$mode"
     fi
     if [[ "${ZGW_SKIP_SYSTEMD:-0}" == "1" && "$TLS_TRUSTED" == "1" ]]; then

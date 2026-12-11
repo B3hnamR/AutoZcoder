@@ -4,8 +4,7 @@ Pure stdlib so the frozen exe gains no new dependencies. The GUI uses this to
 show a status chip and to drive the import button with actionable guidance
 ("open Zcode and sign in") instead of raw errors.
 
-Paths are module constants for production use and injectable parameters for
-tests.
+Paths are resolved at call time and can be overridden by callers.
 """
 
 from __future__ import annotations
@@ -18,11 +17,9 @@ from dataclasses import dataclass
 from itertools import count
 from pathlib import Path
 
+from .paths import _zcode_providers, zcode_data_dir
+
 HOME = Path.home()
-ZCODE_DIR = HOME / ".zcode"
-PROVIDERS_JSON = ZCODE_DIR / "v2" / "credentials.json"
-GLOBAL_STATE_JSON = ZCODE_DIR / "data" / "globalState.json"
-HUB_LOCK = ZCODE_DIR / "data" / "locks" / "hub" / "production.json"
 
 ZCODE_DOWNLOAD_URL = "https://zcode.z.ai"
 
@@ -165,11 +162,10 @@ def detect_zcode(exe_candidates: list[Path] | None = None,
     if exe_candidates is None:
         exe_candidates = default_exe_candidates()
     if providers_path is None:
-        providers_path = PROVIDERS_JSON
-    if lock_path is None:
-        lock_path = HUB_LOCK
+        providers_path = (_zcode_providers() if zcode_dir is None
+                          else zcode_dir / "v2" / "credentials.json")
     if zcode_dir is None:
-        zcode_dir = ZCODE_DIR
+        zcode_dir = zcode_data_dir()
 
     status = ZcodeStatus()
 

@@ -48,10 +48,6 @@
 .auto-tuning { margin-top: var(--s-4); }
 .auto-tuning .auto-fields { margin-top: var(--s-4); grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .auto-judge-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
-.mail-overview { padding: var(--s-4); border: 1px solid var(--border); border-radius: var(--r-md); }
-.mail-overview .row { flex-wrap: wrap; justify-content: space-between; }
-.mail-overview .mono { overflow-wrap: anywhere; }
-.mail-overview .btn[hidden] { display: none; }
 .auto-field { min-width: 0; }
 .auto-field .input, .auto-field .select { width: 100%; min-width: 0; }
 .auto-help { margin: 0; line-height: 1.5; }
@@ -63,6 +59,154 @@
 .auto-session-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-4); margin-bottom: var(--s-3); }
 .auto-session-head .auto-actions { margin: 0 0 0 auto; }
 .auto-slots:empty { display: none; }
+
+/* Email setup: inbox status, saved domains, then the setup form. */
+.doctor { max-width: 70rem; }
+.doctor-summary {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: var(--s-4); padding: var(--s-5);
+  border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface);
+}
+.doctor h2, .doctor h3, .doctor p { margin: 0; }
+.doctor-actions { flex-wrap: wrap; }
+.doctor .btn[hidden] { display: none; }
+.doctor-results { display: grid; gap: var(--s-5); }
+.doctor-section { display: grid; gap: var(--s-3); min-width: 0; }
+.doctor-list { list-style: none; padding: 0; margin: 0; border: 1px solid var(--border); border-radius: var(--r-md); }
+.doctor-item {
+  display: grid; gap: var(--s-2); padding: var(--s-4); overflow-wrap: anywhere;
+}
+.doctor-item + .doctor-item { border-top: 1px solid var(--border-subtle); }
+.doctor-item__title {
+  display: flex; flex-wrap: wrap; justify-content: space-between;
+  align-items: baseline; gap: var(--s-2) var(--s-4);
+}
+.doctor-item__detail { display: grid; justify-items: start; gap: var(--s-2); }
+.doctor-item__detail p, .doctor-diagnostics-body > p { max-width: 68ch; }
+.doctor .doctor-section.help-details, .doctor .doctor-diagnostics {
+  padding: var(--s-3) var(--s-4); border: 1px solid var(--border); border-radius: var(--r-md);
+}
+.doctor-section.help-details > .doctor-list { margin-top: var(--s-3); }
+.doctor .doctor-optional-note { margin-top: var(--s-3); }
+.doctor-share-hint { display: inline-block; margin-inline-start: var(--s-3); font-weight: normal; }
+.doctor-output pre { max-height: 14rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.doctor-diagnostics-preview {
+  margin: 0; padding: var(--s-3); max-height: 14rem; overflow: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere; border-radius: var(--r-md); background: var(--bg);
+}
+.doctor-diagnostics-body { padding-block: var(--s-2); }
+.doctor-diagnostics-footer {
+  display: flex; flex-wrap: wrap; align-items: center;
+  gap: var(--s-2) var(--s-4); margin-top: var(--s-2);
+  padding-top: var(--s-3); border-top: 1px solid var(--border);
+}
+@media (max-width: 600px) {
+  .doctor-actions { width: 100%; }
+  .doctor-actions .btn { min-height: 44px; }
+  .doctor-summary .doctor-actions .btn { flex: 1 1 auto; }
+  .doctor-share-hint { display: block; margin-inline-start: 0; }
+  .doctor-diagnostics-footer .btn { min-height: 44px; }
+}
+
+.mail-setup.stack { max-width: 64rem; gap: var(--s-6); }
+.mail-overview {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--s-4);
+  padding: var(--s-5);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+.mail-overview > div { flex: 1 1 20rem; min-width: 0; }
+.mail-overview b, .mail-section h3, .mail-section-title {
+  margin: 0;
+  color: inherit;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+}
+.mail-section { border-top: 1px solid var(--border); padding-top: var(--s-5); }
+.mail-section[hidden], .mail-overview .btn[hidden] { display: none; }
+.mail-setup .field__help { max-width: 68ch; line-height: 1.5; }
+.mail-setup .field__error, .mail-setup .kv__val { overflow-wrap: anywhere; }
+.mail-domain-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-3) var(--s-4);
+  padding: var(--s-4);
+}
+.mail-domain-list { border: 1px solid var(--border); border-radius: var(--r-md); }
+.mail-domain-list > div + div { border-top: 1px solid var(--border-subtle); }
+.mail-domain-name { flex: 1 1 14rem; min-width: 0; display: grid; gap: var(--s-1); overflow-wrap: anywhere; }
+.mail-rotation.field { align-items: flex-start; gap: var(--s-2); margin-block: var(--s-2); }
+.mail-domain-list .routing-review, .mail-domain-list .field__error { margin: 0 var(--s-4) var(--s-4); }
+.mail-credentials.help-details { border: 1px solid var(--border); border-radius: var(--r-md); padding: 0 var(--s-4); }
+.mail-credentials.help-details > summary { padding: var(--s-3) 0; }
+.mail-domain-warning:empty { position: absolute; }
+.mail-credentials > summary span { margin-inline-start: var(--s-3); }
+.mail-credentials-body { padding: var(--s-3) 0 var(--s-4); }
+.mail-setup .row { flex-wrap: wrap; }
+.mail-setup .btn { min-height: 34px; }
+
+/* Four-step wizard: one numbered step per decision, in the order they happen. */
+.mail-step {
+  display: grid; gap: var(--s-4);
+  padding: var(--s-5);
+  border: 1px solid var(--border); border-radius: var(--r-md);
+  background: var(--surface);
+  min-width: 0;
+}
+.mail-step__head { display: flex; align-items: flex-start; gap: var(--s-4); flex-wrap: wrap; }
+.mail-step__heading { flex: 1 1 14rem; min-width: 0; display: grid; gap: var(--s-1); }
+.mail-step__num {
+  width: 24px; height: 24px; flex: none;
+  display: grid; place-items: center;
+  border-radius: var(--r-full);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--fg-muted);
+  font-size: var(--text-xs); font-weight: var(--weight-semibold);
+}
+.mail-step__num.is-done { background: var(--ok-bg); border-color: var(--ok-border); color: var(--ok); }
+.mail-step__body { min-width: 0; }
+
+/* Live setup: which stage is running, and the tool output as it arrives. */
+.mail-stages { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-2); }
+.mail-stage {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--s-3);
+  padding: var(--s-2) 0;
+}
+.mail-stage + .mail-stage { border-top: 1px solid var(--border-subtle); }
+.mail-stage__name { min-width: 10rem; font-size: var(--text-sm); }
+.mail-stage__detail { min-width: 0; overflow-wrap: anywhere; }
+.mail-log {
+  margin: 0; padding: var(--s-3);
+  max-height: 15rem; overflow: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  background: var(--bg-sunken); border-radius: var(--r-md);
+  font-size: var(--text-xs); line-height: 1.6;
+}
+.mail-log:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+
+/* Preflight: every blocking reason stated before the slow work starts. */
+.mail-check-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-3); }
+.mail-check { display: flex; align-items: flex-start; gap: var(--s-4); }
+.mail-check__body { display: grid; gap: var(--s-1); min-width: 0; overflow-wrap: anywhere; }
+.mail-preflight {
+  padding: var(--s-4);
+  border: 1px solid var(--border); border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+.mail-stages[hidden], .mail-log[hidden], .mail-preflight[hidden] { display: none; }
+
+@media (max-width: 600px) {
+  .mail-setup .btn, .mail-credentials > summary { min-height: 44px; }
+  .mail-actions > .btn { width: 100%; }
+  .mail-stage__name { min-width: 0; flex: 1 0 100%; }
+}
 .auto-log-controls[hidden], .auto-log[hidden], .auto-counts[hidden] { display: none; }
 .auto-progress { margin: 0; font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
 .auto-counts { display: flex; flex-wrap: wrap; gap: var(--s-3) var(--s-6); margin: var(--s-5) 0; }
@@ -188,16 +332,22 @@
 .nav-item:hover { background: var(--surface-hover); color: var(--fg); text-decoration: none; }
 .nav-branch__toggle { list-style: none; }
 .nav-branch__toggle::-webkit-details-marker { display: none; }
+/* Mobile Safari may not make <summary> a flex container, which would leave
+   this pseudo-element inline (width/height ignored, so invisible). Give it
+   its own box, and use transform rather than the newer `rotate` property. */
 .nav-branch__toggle::after {
   content: "";
+  display: inline-block;
+  flex: none;
   margin-inline-start: auto;
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border: solid currentColor;
-  border-width: 0 1px 1px 0;
-  rotate: -45deg;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+  transition: transform var(--dur-1) var(--ease-out);
 }
-.nav-branch[open] > .nav-branch__toggle::after { rotate: 45deg; }
+.nav-branch[open] > .nav-branch__toggle::after { transform: rotate(45deg); }
 .nav-branch__children { margin-inline-start: var(--s-5); padding-inline-start: var(--s-3); border-inline-start: 1px solid var(--border); }
 .nav-item.is-active { background: var(--accent-bg); color: var(--fg); font-weight: var(--weight-medium); }
 .nav-item.is-active::before {
@@ -431,6 +581,8 @@
 .field__label { color: var(--fg-muted); font-size: var(--text-sm); font-weight: var(--weight-medium); }
 .field__help { color: var(--fg-faint); font-size: var(--text-xs); line-height: 1.45; }
 .field__error { color: var(--err); font-size: var(--text-xs); }
+.mail-setup .field__error:empty, .set-bar [data-save-error]:empty { position: absolute; }
+.set-bar [data-save-error] { flex: 1 0 100%; margin: 0; overflow-wrap: anywhere; }
 
 .input,
 .select,
@@ -856,6 +1008,7 @@
 }
 
 .set-bar {
+  flex-wrap: wrap;
   position: sticky;
   bottom: 0;
   display: flex;

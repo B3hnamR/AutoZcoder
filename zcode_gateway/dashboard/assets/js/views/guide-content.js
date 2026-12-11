@@ -17,12 +17,26 @@ export const GUIDE = [
       "Keys appear in Server and the private installer report. On Linux, sudo autozcoder info displays credentials; do not paste its output into public logs or support messages.",
     ] },
   ] },
+  { id: "reasoning", title: "Reasoning and task pacing", desc: "Control effort and give large tasks a clear stopping point.", route: "settings", items: [
+    { title: "GLM-5.4 effort and guidance", tags: "overthinking low high max execution pacing discuss diverging prompt", steps: [
+      "Open Settings > GLM-5.4 Reasoning Controls. Enable reasoning controls to cap effort at Low, High, or Max. A High ceiling keeps a client's Low request at Low; it does not raise effort. Save changes to apply to subsequent requests without a restart.",
+      "Discuss before diverging handles ambiguous tasks. Execution pacing encourages action after sufficient evidence, avoids revisiting settled decisions, and stops at completion. Both are independent, off by default, and previewable. They apply to GLM-5.4, not Flash.",
+      "Prompt guidance is advisory. It cannot interrupt one long reasoning response or enforce a deadline. Low effort may be more responsive, but there is no guaranteed time limit. Waits for tools or review agents are different from continuous model reasoning.",
+      "Thinking history defaults to Follow client/provider. Clearing thinking is not a universal speed fix and may hurt continuity or cache reuse. Use separate sessions for unrelated tasks and summarize long histories when appropriate.",
+    ] },
+    { title: "Bound a large project review", tags: "bounded review prompt scope completion criteria agents stop budget", steps: [
+      "Adapt the example below to your task: name the subsystems, evidence required, and stopping point. The example limits apply only when you send it to your client; the gateway does not enforce them.",
+      "Use a few non-overlapping review assignments if your client supports agents. Do not add arbitrary agent quotas to every task. Avoid stacking repetitive checklists, and never invent findings to reach a requested count.",
+      "For implementation tasks, provide Goal, Context, Constraints, and Done when. A clear deliverable reduces guesswork more reliably than asking the model to think less.",
+    ], commands: ["Review this project in bounded passes.\n\nFirst pass:\n- Inspect the inference, account rotation, and token refresh paths.\n- Identify up to five high-confidence correctness bugs.\n- Support each finding with a file location, concrete failure scenario, and impact.\n- Use at most three review agents with non-overlapping assignments, if supported.\n- Do not expand into other subsystems during this pass.\n- Stop when this pass is complete and report findings and coverage gaps.\n- If no bugs are confirmed, say so; do not invent findings to reach five."] },
+  ] },
   { id: "accounts", title: "Accounts and sharing", desc: "Understand what is stored, what refreshes, and what sharing grants.", route: "accounts", items: [
     { title: "Login, import, and export", tags: "JWT copy friend transfer Imported clipboard", steps: [
       "Login with Zcode opens the provider approval page. Complete approval for the account you want, then return here. Browser approval can be completed on your own computer even when the gateway is on a VPS.",
       "To share one account, click its Copy account for sharing action and confirm the warning. Your friend pastes the copied text into Accounts > Import account > Validate and import. A raw Zcode CLI JWT is also accepted; its email label is optional.",
       "The destination validates the credential with Zcode before saving. The same account ID updates the existing entry. An Imported badge persists across restarts.",
       "The export includes the current access token and account labels/device metadata, not gateway admin keys, mail secrets, other accounts, or a renewal grant. It is plain text: anyone holding it can use the account. Both installations share quota, provider restrictions, and concurrent usage; sharing does not duplicate entitlement.",
+      "Copy account password is a separate key-icon action, available from the gateway computer when a password is saved for that account. New generated accounts retain it in their private account snapshot. Imported accounts and older snapshots without a saved password show the action as unavailable; a token cannot recover a missing password. Passwords are not included in account sharing exports or displayed in the list.",
     ] },
     { title: "Quota refresh is not token renewal", tags: "expiry long-lived revoked refresh JWT authentication", steps: [
       "The dashboard regularly refreshes plans, quotas and status. This does not issue a new access token. No declared expiry means the JWT has no expiry timestamp, not that it is permanent.",
@@ -43,7 +57,7 @@ export const GUIDE = [
   ] },
   { id: "generator", title: "Generator and AI setup", desc: "Prepare the browser, inbox, and judge before starting workers.", route: "generator", items: [
     { title: "Prepare the environment", tags: "python Chromium Playwright packages locate permission Xvfb", steps: [
-      "If asked, locate the ZCODEAUTO folder containing the generator scripts. Environment setup checks Python, required packages and the Playwright Chromium download. The Linux installer provisions these automatically; source installs may require setup.",
+      "If asked, locate the ZCODEAUTO folder containing the generator scripts. Open Doctor to check Python, required packages and Playwright Chromium. The Linux installer provisions these automatically; source installs may require setup.",
       "Use one browser for the first test. Increase only after a full run works; extra workers consume memory, CPU, inbox capacity and AI quota. A successful installer or blank-browser check does not prove provider signup will succeed.",
       "Worker stages include signup, verification email, CLI/device authorization, account registration, and optional plan claiming. Read the latest worker lines to locate the actual failed stage before changing settings.",
     ] },
@@ -63,7 +77,7 @@ export const GUIDE = [
     { title: "Browser display", tags: "headless visible desktop virtual WSLg Xvfb F001", steps: [
       "Automatic uses an existing desktop display or starts Xvfb if none exists. Virtual display (background) explicitly selects a private Xvfb screen on Linux. Desktop window requires a reachable DISPLAY.",
       "Linux background uses headed Chromium on a private Xvfb screen. Windows background uses genuine Chromium headless, with no visible browser; provider device checks may reject it. Choose Desktop window explicitly for compatibility/debugging. Auto Generate defaults to background; it never silently opens a visible fallback. Display changes affect new workers only.",
-      "Xvfb missing, browser executable missing, missing shared libraries, or permission errors are environment problems. Run Environment setup or repair the Linux dependencies before retrying; switching AI models does not fix a browser that cannot launch.",
+      "Xvfb missing, browser executable missing, missing shared libraries, or permission errors are environment problems. Check Doctor or repair the Linux dependencies before retrying; switching AI models does not fix a browser that cannot launch.",
     ] },
     { title: "IP source, retries, and job controls", tags: "direct pinned proxy pool country SOCKS stop kill claim", steps: [
       "My network uses the host's current route, including any system VPN/TUN. Proxy pool uses verified candidates; proxy type/country only constrain pool selection. Pinned proxy uses the explicit proxy you enter.",
@@ -247,7 +261,7 @@ export const ERRORS = [
     "F001 can involve device/browser verification; the pipeline uses headed Chromium, including on Xvfb. Native headless substitution, more retries or changing the judge does not guarantee success. Stop repeated attempts if the prerequisite inbox/network stage is broken.",
   ] },
   { title: "Generator not found / Python missing / Chromium executable missing", tags: "environment packages Playwright install locate permission", route: "generator", steps: [
-    "Locate the scripts, run Environment setup, and inspect its full output. Confirm the configured Python and browser directory belong to this installation and are readable/executable by the service user.",
+    "Locate the scripts, then open Doctor to check or repair the generator tools. Confirm the configured Python and browser directory belong to this installation and are readable/executable by the service user.",
     "On Linux, also check shared libraries, available disk space and Xvfb. Do not copy Windows .exe helpers to Linux; the installer bundles a native helper for the server architecture.",
   ] },
   { title: "Manual interaction requires DISPLAY / Xvfb missing", tags: "desktop virtual headless VPS browser window", route: "generator", steps: [

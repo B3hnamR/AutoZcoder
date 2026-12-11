@@ -1,12 +1,13 @@
-# AutoZCoder generator dependencies
+# AutoZCoder generator dependencies (Python 3.9-3.14)
 # Install into a normal Python (not the packaged exe) and then:
 #   python -m playwright install chromium
-playwright
-ddddocr
-opencv-python
-Pillow
-numpy
-requests
-urllib3
-certifi
-pysocks
+# Ranges match zcode_gateway/generator.py GEN_PIP_SPECS and install-linux.sh.
+playwright>=1.60,<2
+ddddocr>=1.5.6,<1.7
+opencv-python>=4.8,<6
+Pillow>=10,<14
+numpy>=1.26,<3
+requests>=2.31,<3
+urllib3>=2,<3
+certifi>=2024.2.2
+PySocks>=1.7.1,<2

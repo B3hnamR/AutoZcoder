@@ -427,6 +427,7 @@ def test_setup_always_adopts_python_and_invalidates_browser_cache(manager, monke
     monkeypatch.setattr(gen, "venv_python", lambda **_: "")
     monkeypatch.setattr(setup, "_missing_deps", lambda _: [])
     monkeypatch.setattr(setup, "_chromium_ok", lambda _: True)
+    monkeypatch.setattr(setup, "_chromium_launches", lambda _: True)
     setup._install_flow()
     assert setup.state == "done"
     assert manager.python_exe == manager.checker.python_exe == "new-python"

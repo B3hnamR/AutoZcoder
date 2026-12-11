@@ -66,6 +66,21 @@ const SECTIONS = [
     ["models.pacing.min_gap_ms", "int", "Shortest pause", "With the longest pause this sets the random window.", { unit: "ms", min: 0 }],
     ["models.pacing.max_gap_ms", "int", "Longest pause", "", { unit: "ms", min: 0 }],
   ]},
+  { id: "glm54-reasoning", title: "GLM-5.4 Reasoning Controls", desc:
+    "GLM-5.4 only. Reasoning controls and both guidance prompts default to off. Native thinking stays on. All settings here apply immediately, without a restart.", rows: [
+    ["models.glm54_reasoning.enabled", "bool", "Enable reasoning controls",
+     "Enable the effort ceiling and thinking-history policy below. Both guidance switches are independent.", { default: false }],
+    ["models.glm54_reasoning.max_effort", "enum", "Maximum reasoning effort",
+     "Default: High. Caps explicit client requests without raising lower effort. With no client effort, uses the existing reasoning default, capped at this ceiling. Client Disabled maps to Low while controls are enabled.",
+     { default: "high", requires: "models.glm54_reasoning.enabled" }],
+    ["models.glm54_reasoning.thinking_history", "enum", "Thinking history",
+     "Default: Follow client. Keeps the client's explicit setting or the provider default. Clear and Preserve override that choice. Applies while reasoning controls are enabled.",
+     { default: "follow_client", requires: "models.glm54_reasoning.enabled" }],
+    ["models.glm54_reasoning.discuss_before_diverging", "bool", "Discuss before diverging",
+      "Default: Off. Adds guidance to discuss a different approach before diverging. Works for GLM-5.4 even when reasoning controls are off; it is guidance, not an enforced workflow.", { default: false }],
+    ["models.glm54_reasoning.execution_pacing", "bool", "Execution pacing",
+     "Default: Off. Encourages acting once evidence is sufficient, reusing settled facts, and stopping when the task is done. Independent of the other switches. Advisory only: no hard timer, tool limit, or guaranteed speedup.", { default: false }],
+  ]},
   { id: "logging", title: "Logging", desc: "What the gateway writes down.", rows: [
     ["logging.level", "enum", "Detail level", "Shown in the Logs section. Info is right for everyday use."],
     ["logging.capture", "bool", "Record every exchange",
@@ -74,6 +89,12 @@ const SECTIONS = [
   { id: "updates", title: "Updates", desc: "Release notifications.", rows: [
     ["update.enabled", "bool", "Check for updates", "Look for new releases on GitHub and show a badge."],
     ["update.interval_hours", "float", "Check every", "Hours between checks.", { unit: "h", min: 0 }],
+  ]},
+  { id: "desktop", title: "Desktop app", desc: "How the window behaves on this computer. Applies to the desktop app only.", rows: [
+    ["desktop.close_to_tray", "bool", "Close to tray",
+      "Closing the window keeps the gateway running in the notification area. Use Quit in the tray menu to stop it."],
+    ["desktop.minimize_to_tray", "bool", "Minimize to tray",
+      "Minimizing hides the window to the notification area instead of the taskbar. Click the tray icon to bring it back."],
   ]},
 ];
 
@@ -92,16 +113,27 @@ function sectionsForHost() {
         ]),
       };
     }
-    if (section.id !== "updates") return section;
+    if (section.id !== "updates" && section.id !== "desktop") return section;
     // Applying an update in place is Windows-exe only; say so rather than
     // letting someone enable checks and wonder why nothing installs.
-    if (can("self_update")) return section;
-    const note = why("self_update") || "Updates are applied outside the app on this host.";
+    if (section.id === "updates") {
+      if (can("self_update")) return section;
+      const note = why("self_update") || "Updates are applied outside the app on this host.";
+      return {
+        ...section,
+        desc: section.desc + " " + note,
+        rows: section.rows.map((r) =>
+          r[0] === "update.enabled" ? [r[0], r[1], r[2], r[3] + " " + note, r[4]] : r),
+      };
+    }
+    // Without the desktop shell there is no tray to retreat to: explain and
+    // disable, rather than offering a switch that would do nothing.
+    if (can("tray")) return section;
+    const note = why("tray") || "The tray is only available in the desktop app window.";
     return {
       ...section,
       desc: section.desc + " " + note,
-      rows: section.rows.map((r) =>
-        r[0] === "update.enabled" ? [r[0], r[1], r[2], r[3] + " " + note, r[4]] : r),
+      rows: section.rows.map((r) => [r[0], r[1], r[2], r[3], { ...r[4], unavailable: note }]),
     };
   });
 }
@@ -127,7 +159,7 @@ export async function mount({ root, signal }) {
   }
 
   function control(path, kind, o) {
-    const cur = lookup(path);
+    const cur = lookup(path) ?? o.default;
 
     if (kind === "bool") {
       const input = el("input", {
@@ -137,6 +169,14 @@ export async function mount({ root, signal }) {
       });
       const state = el("span", { class: "text-sm muted", text: cur ? "On" : "Off" });
       input.addEventListener("change", () => { state.textContent = input.checked ? "On" : "Off"; });
+      // Keep the unavailable marker separate from the transient saving state.
+      if (o.unavailable) {
+        input.disabled = true;
+        input.classList.add("is-unavailable");
+        input.title = o.unavailable;
+      } else {
+        input.classList.remove("is-unavailable");
+      }
       return el("label", { class: "switch" }, [input, el("span", { class: "switch__track" }), state]);
     }
 
@@ -145,7 +185,7 @@ export async function mount({ root, signal }) {
       const picked = opts.find((x) => String(x.value).toLowerCase() === String(cur ?? "").toLowerCase());
       return el("select", {
         class: "select", "aria-label": o.label,
-        data: { set: path, init: String(picked ? picked.value : (cur ?? "")) },
+        data: { set: path, init: String(picked ? picked.value : (cur ?? "")), ...(o.requires ? { requires: o.requires } : {}) },
       }, opts.map((x) => el("option", {
         value: x.value, text: x.label, title: x.desc || "", selected: x === picked,
       })));
@@ -205,6 +245,10 @@ export async function mount({ root, signal }) {
   function dirtyState() {
     let n = 0;
     for (const input of $$("[data-set]", root)) {
+      if (input.dataset.requires) {
+        const enabled = root.querySelector(`[data-set="${input.dataset.requires}"]`)?.checked;
+        input.disabled = saving || !enabled;
+      }
       const cur = input.type === "checkbox" ? String(input.checked) : input.value;
       const changed = cur !== input.dataset.init;
       input.closest(".setting")?.classList.toggle("is-changed", changed);
@@ -215,7 +259,7 @@ export async function mount({ root, signal }) {
       label.textContent = n ? n + " unsaved change" + (n === 1 ? "" : "s") : "No changes";
       label.classList.toggle("text-warn", n > 0);
     }
-    for (const b of $$("[data-needs-dirty]", root)) b.disabled = n === 0;
+    for (const b of $$("[data-needs-dirty]", root)) b.disabled = saving || n === 0;
     return n;
   }
 
@@ -231,6 +275,8 @@ export async function mount({ root, signal }) {
     }
     if (!Object.keys(values).length) { toast("No changes to save", "warn"); return; }
     saving = true;
+    const failure = root.querySelector("[data-save-error]");
+    failure.textContent = "";
     for (const input of inputs) input.disabled = true;
     for (const button of $$('[data-needs-dirty]', root)) button.disabled = true;
     try {
@@ -239,10 +285,11 @@ export async function mount({ root, signal }) {
         ? "Saved " + r.changed.length + " setting(s)" + (r.restart_required ? ". Restart to apply remaining changes." : ". Applied immediately.")
         : "No changes", "ok");
       await load();
-    } catch (e) { toast("save: " + e.message, "err"); }
+    } catch (e) { failure.textContent = "Could not save your changes. " + e.message; }
     finally {
       saving = false;
-      for (const input of inputs) input.disabled = false;
+      // Re-enable only what the user may edit; a host-gated control stays off.
+      for (const input of inputs) input.disabled = input.classList.contains("is-unavailable");
       dirtyState();
     }
   }
@@ -262,7 +309,23 @@ export async function mount({ root, signal }) {
       })));
 
     const cards = sections.map((g) => {
-      const node = card({ title: g.title, desc: g.desc, body: g.rows.map(settingRow) });
+      const rows = g.rows.map(settingRow);
+      if (g.id === "glm54-reasoning") for (const [key, label, attribute] of [
+        ["reasoning_guidance", "Preview discussion guidance prompt", "data-reasoning-guidance"],
+        ["execution_pacing_guidance", "Preview execution pacing prompt", "data-execution-pacing-guidance"],
+      ]) {
+        if (typeof data[key] !== "string" || !data[key]) continue;
+        rows.push(el("div", {
+          class: "setting", data: { text: "glm-5.4 reasoning " + label.toLowerCase() },
+        }, el("details", { class: "help-details", style: { gridColumn: "1 / -1", minWidth: "0" } }, [
+          el("summary", { text: label }),
+          el("pre", {
+            class: "text-sm", [attribute]: "", text: data[key],
+            style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" },
+          }),
+        ])));
+      }
+      const node = card({ title: g.title, desc: g.desc, body: rows });
       node.classList.add("set-card");
       node.id = "set-" + g.id;
       return node;
@@ -290,6 +353,7 @@ export async function mount({ root, signal }) {
       button({ label: "Save changes", variant: "primary", onClick: save, disabled: true }),
     ]);
     bar.querySelectorAll(".btn").forEach((b) => b.setAttribute("data-needs-dirty", ""));
+    bar.prepend(el("p", { class: "field__error", "data-save-error": "", role: "alert" }));
 
     fill(root, el("div", { class: "stack" }, [
       el("div", { class: "row" }, [

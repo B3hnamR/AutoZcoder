@@ -9,10 +9,11 @@ import ssl
 import sys
 from urllib.parse import urlsplit
 from pathlib import Path
-from typing import Any, ClassVar, get_origin
+from typing import Any, ClassVar, Literal, get_origin
 
 import yaml
 from pydantic import BaseModel, Field, ValidationError, model_validator
+from .paths import DEFAULT_ZCODE_PROVIDERS, _zcode_providers
 from .registry import DEFAULT_ANTHROPIC_MODEL, DEFAULT_OPENAI_MODEL, Registry, is_retired_model
 from .zcode_device import default_device_mid
 
@@ -140,7 +141,7 @@ class ServerConfig(BaseModel):
             if tls and parsed.scheme != "https":
                 raise ValueError("server.child_origin must use HTTPS with the TLS listener")
             return self.child_origin.rstrip("/"), self.tls_cert if parsed.scheme == "https" else ""
-        host = self.host if self.host not in ("0.0.0.0", "::") else "127.0.0.1"
+        host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(self.host, self.host)
         if tls:
             names = self._certificate_hosts()
             if host not in names:
@@ -233,7 +234,7 @@ class UpstreamConfig(BaseModel):
     base_url: str = "https://zcode.z.ai/api/v1"
     chat_path: str = "/zcode-plan/anthropic/v1/messages"
     timeout_connect: float = 15.0
-    timeout_read: float = 600.0
+    timeout_read: float = 120.0
     max_attempts: int = 3
     # Native ZCode retries overloads up to 11 attempts with 2s exponential
     # backoff, capped at 60s, and 50-100% jitter. Quota failover stays separate.
@@ -282,7 +283,7 @@ class PoolConfig(BaseModel):
 
 class AccountsConfig(BaseModel):
     source: str = "accounts_dir"          # providers_json | pool_file | accounts_dir
-    providers_json: str = "~/.zcode/v2/credentials.json"
+    providers_json: str = DEFAULT_ZCODE_PROVIDERS
     pool_file: str = "./pool.json"
     dir: str = "./accounts"
 
@@ -305,6 +306,14 @@ class PacingConfig(BaseModel):
     max_gap_ms: int = 400
 
 
+class GLM54ReasoningConfig(BaseModel):
+    enabled: bool = False
+    max_effort: Literal["low", "high", "max"] = "high"
+    thinking_history: Literal["follow_client", "clear", "preserve"] = "follow_client"
+    discuss_before_diverging: bool = False
+    execution_pacing: bool = False
+
+
 class ModelsConfig(BaseModel):
     aliases: dict[str, str] = Field(default_factory=dict)
     default: str = DEFAULT_OPENAI_MODEL
@@ -315,6 +324,7 @@ class ModelsConfig(BaseModel):
     # every unspecified request pay maximum reasoning latency/tokens silently;
     # 'high' is near-identical in quality for coding use. low|high|max.
     default_effort: str = "high"
+    glm54_reasoning: GLM54ReasoningConfig = Field(default_factory=GLM54ReasoningConfig)
     auto_free_fallback: AutoFreeFallbackConfig = Field(
         default_factory=AutoFreeFallbackConfig)
     pacing: PacingConfig = Field(default_factory=PacingConfig)
@@ -345,6 +355,13 @@ class LoggingConfig(BaseModel):
 
 class StoreConfig(BaseModel):
     sqlite_path: str = "./gateway.db"
+
+
+class DesktopConfig(BaseModel):
+    """Windowed (pywebview) shell only; ignored by the headless server."""
+    # Off by default so closing the window keeps quitting, as before.
+    close_to_tray: bool = False
+    minimize_to_tray: bool = False
 
 
 class UpdateConfig(BaseModel):
@@ -434,6 +451,7 @@ class Config(BaseModel):
     claims: ClaimsConfig = Field(default_factory=ClaimsConfig)
     store: StoreConfig = Field(default_factory=StoreConfig)
     update: UpdateConfig = Field(default_factory=UpdateConfig)
+    desktop: DesktopConfig = Field(default_factory=DesktopConfig)
 
     # resolved absolute paths (filled by load())
     _root: Path | None = None
@@ -452,7 +470,10 @@ class Config(BaseModel):
                 return expanded
             return str((base / path).resolve())
 
-        self.accounts.providers_json = fix(self.accounts.providers_json)
+        providers = self.accounts.providers_json
+        if providers == DEFAULT_ZCODE_PROVIDERS:
+            providers = str(_zcode_providers())
+        self.accounts.providers_json = fix(providers)
         self.accounts.dir = fix(self.accounts.dir)
         self.accounts.pool_file = fix(self.accounts.pool_file)
         self.logging.capture_dir = fix(self.logging.capture_dir)

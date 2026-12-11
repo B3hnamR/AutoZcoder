@@ -76,7 +76,12 @@
       <button class="btn btn--ghost btn--sm btn--icon" id="btn-refresh"
               type="button" title="Refresh" aria-label="Refresh"></button>
     </header>
+    <section class="dashboard-activity" id="dashboard-activity" aria-label="Activity" hidden></section>
     <main class="view" id="view" tabindex="-1">
+      <details class="dashboard-attention" id="dashboard-attention" hidden>
+        <summary>Action needed</summary>
+        <ul></ul>
+      </details>
       <div class="view__inner" id="view-inner"></div>
     </main>
   </div>

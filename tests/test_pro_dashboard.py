@@ -257,11 +257,12 @@ def test_guide_chapters_errors_and_actions_are_complete():
                             text=True, check=True, timeout=15)
     data = json.loads(result.stdout)
     chapters = data["GUIDE"]
-    assert len(chapters) == 8
+    assert len(chapters) == 9
     assert len({c["id"] for c in chapters}) == len(chapters)
     assert len(data["ERRORS"]) >= 25
     for chapter in chapters:
-        assert chapter["route"] in ("server", "accounts", "models", "generator", "proxy", "analytics")
+        assert chapter["route"] in ("server", "accounts", "models", "generator",
+                                 "proxy", "analytics", "settings")
         assert chapter["items"]
     for topic in [item for chapter in chapters for item in chapter["items"]] + data["ERRORS"]:
         assert topic["title"] and topic["tags"] and len(topic["steps"]) >= 2

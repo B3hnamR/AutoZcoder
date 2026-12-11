@@ -40,6 +40,47 @@ def test_settings_endpoint_ships_the_dropdown_choices(tmp_path, monkeypatch):
     assert "enabled" in s["effective"]["update"]                 # update.* shows its real value
 
 
+def test_doctor_reports_runtime_and_individual_packages(tmp_path, monkeypatch):
+    from zcode_gateway.generator import EnvSetup, GEN_DEPS
+
+    cfg, _, app = _client(tmp_path, monkeypatch)
+    app.state.desktop_webview = {"status": "error", "message": "WebView2 could not initialize."}
+    monkeypatch.setattr(EnvSetup, "_find_python", lambda self: "private/python.exe")
+    monkeypatch.setattr(EnvSetup, "_missing_deps", lambda self, py: ["socks"])
+    monkeypatch.setattr(EnvSetup, "_chromium_ok", lambda self, py: True)
+    monkeypatch.setattr(EnvSetup, "_chromium_launches", lambda self, py: False)
+    monkeypatch.setattr(EnvSetup, "start_install", lambda self: (_ for _ in ()).throw(AssertionError("read-only")))
+    h = {"Authorization": f"Bearer {cfg.server.admin_key}"}
+    with TestClient(app) as client:
+        assert client.get("/admin/dash/doctor").status_code in (401, 403)
+        response = client.get("/admin/dash/doctor", headers=h)
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert report["repairable"]
+    items = {item["label"]: item for section in report["sections"] for item in section["items"]}
+    assert items["Microsoft Edge WebView2 Runtime"]["action"] == "webview"
+    assert items["Playwright Chromium"]["status"] == "error"
+    assert len(report["sections"][2]["items"]) == len(GEN_DEPS)
+    assert items["PySocks"]["status"] == "missing"
+    assert items["playwright"]["status"] == "ready"
+    assert "private/python.exe" not in response.text
+
+
+def test_activity_warns_only_when_pending_routes_block_signups(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from zcode_gateway import api_dash
+
+    cfg, _, app = _client(tmp_path, monkeypatch)
+    mail = {"routing_pending": ["pending.example"], "routing_in_use_done": True}
+    state = SimpleNamespace(generator=SimpleNamespace(mail_config=lambda: mail))
+    monkeypatch.setattr(api_dash, "get_state", lambda request: state)
+    headers = {"Authorization": f"Bearer {cfg.server.admin_key}"}
+    with TestClient(app) as client:
+        assert "routing" not in client.get("/admin/dash/activity", headers=headers).json()["attention"]
+        mail["routing_in_use_done"] = False
+        assert "routing" in client.get("/admin/dash/activity", headers=headers).json()["attention"]
+
+
 def test_saving_strategy_updates_live_accounts_pool_without_restart(tmp_path, monkeypatch):
     cfg, conf, app = _client(tmp_path, monkeypatch)
     h = {"Authorization": f"Bearer {cfg.server.admin_key}"}
@@ -94,18 +135,25 @@ def test_every_editable_setting_round_trips(tmp_path, monkeypatch):
         "logging.level": "WARNING", "logging.capture": True,
         "models.default": "GLM-5.4", "models.default_anthropic": "GLM-5.3-Flash",
         "models.auto_free_fallback.enabled": False, "models.default_effort": "max",
+        "models.glm54_reasoning.enabled": True, "models.glm54_reasoning.max_effort": "high",
+        "models.glm54_reasoning.thinking_history": "clear",
+        "models.glm54_reasoning.discuss_before_diverging": True,
+        "models.glm54_reasoning.execution_pacing": True,
         "models.pacing.enabled": False, "models.pacing.min_gap_ms": 75, "models.pacing.max_gap_ms": 175,
         "update.enabled": False, "update.interval_hours": 2.5,
+        "desktop.close_to_tray": True, "desktop.minimize_to_tray": True,
     }
     assert values.keys() == _EDITABLE.keys()
     headers = {"Authorization": f"Bearer {cfg.server.admin_key}"}
     with TestClient(app) as client:
         result = client.put("/admin/dash/settings", headers=headers, json={"values": values})
         assert result.status_code == 200, result.json()
+        # Tray behaviour is read live by the desktop shell; nothing to restart.
         assert result.json()["restart_required"]
         assert client.get("/admin/dash/settings", headers=headers).json()["values"] == values
         for invalid in ({"server.port": 1.5}, {"logging.capture": []}, {"accounts.dir": " "},
-                        {"upstream.max_attempts": 0}, {"models.pacing.min_gap_ms": 200}):
+                        {"upstream.timeout_read": -1}, {"upstream.max_attempts": 0},
+                        {"models.pacing.min_gap_ms": 200}, {"desktop.close_to_tray": "maybe"}):
             assert client.put("/admin/dash/settings", headers=headers,
                               json={"values": invalid}).status_code == 400
     effective = load_config(conf).model_dump()
@@ -116,3 +164,66 @@ def test_every_editable_setting_round_trips(tmp_path, monkeypatch):
         if path.startswith("accounts.") and path != "accounts.source":
             actual = "./" + Path(actual).name
         assert actual == value, path
+    # Tray behaviour is read live by the desktop shell: a tray-only save
+    # needs no restart, and nothing else on disk is disturbed.
+    with TestClient(app) as client:
+        live_desktop = app.state.app_state.cfg.desktop
+        only_tray = client.put("/admin/dash/settings", headers=headers,
+                               json={"values": {"desktop.close_to_tray": False}})
+        assert only_tray.status_code == 200, only_tray.json()
+        assert only_tray.json()["restart_required"] is False
+        assert app.state.app_state.cfg.desktop is live_desktop
+        assert live_desktop.close_to_tray is False
+        assert load_config(conf).desktop.close_to_tray is False
+
+
+def test_glm54_reasoning_settings_apply_live_and_validate(tmp_path, monkeypatch):
+    from zcode_gateway.config import Config
+    from zcode_gateway.zcode_bootstrap import DISCUSS_BEFORE_DIVERGING, EXECUTION_PACING
+
+    cfg, conf, app = _client(tmp_path, monkeypatch)
+    headers = {"Authorization": f"Bearer {cfg.server.admin_key}"}
+    values = {"models.glm54_reasoning.enabled": True,
+              "models.glm54_reasoning.max_effort": "low",
+              "models.glm54_reasoning.thinking_history": "clear",
+              "models.glm54_reasoning.discuss_before_diverging": True,
+              "models.glm54_reasoning.execution_pacing": True}
+    with TestClient(app) as client:
+        initial = client.get('/admin/dash/settings', headers=headers).json()
+        assert initial['reasoning_guidance'] == DISCUSS_BEFORE_DIVERGING
+        assert initial['execution_pacing_guidance'] == EXECUTION_PACING
+        assert initial['effective']['models']['glm54_reasoning']['execution_pacing'] is False
+        assert initial['effective']['models']['glm54_reasoning']['enabled'] is False
+        result = client.put('/admin/dash/settings', headers=headers, json={'values': values})
+        assert result.status_code == 200, result.text
+        assert result.json()['restart_required'] is False
+        live = app.state.app_state.cfg.models.glm54_reasoning
+        assert live.enabled and live.max_effort == 'low' and live.thinking_history == 'clear'
+        assert live.discuss_before_diverging
+        assert live.execution_pacing
+        for path, bad in [('max_effort', 'fast'), ('thinking_history', 'sometimes'), ('enabled', 'maybe')]:
+            assert client.put('/admin/dash/settings', headers=headers,
+                              json={'values': {'models.glm54_reasoning.' + path: bad}}).status_code == 400
+    assert load_config(conf).models.glm54_reasoning == live
+    for field, bad in [('max_effort', 'fast'), ('thinking_history', 'sometimes')]:
+        try:
+            Config.model_validate({'models': {'glm54_reasoning': {field: bad}}})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid reasoning policy accepted')
+
+
+def test_execution_pacing_saves_independently_and_turns_off_live(tmp_path, monkeypatch):
+    cfg, conf, app = _client(tmp_path, monkeypatch)
+    headers = {"Authorization": f"Bearer {cfg.server.admin_key}"}
+    with TestClient(app) as client:
+        for enabled in (True, False):
+            result = client.put('/admin/dash/settings', headers=headers, json={'values': {
+                'models.glm54_reasoning.execution_pacing': enabled}})
+            assert result.status_code == 200, result.text
+            assert result.json()['restart_required'] is False
+            policy = app.state.app_state.cfg.models.glm54_reasoning
+            assert policy.execution_pacing is enabled
+            assert not policy.enabled and not policy.discuss_before_diverging
+            assert load_config(conf).models.glm54_reasoning == policy

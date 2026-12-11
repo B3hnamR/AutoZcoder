@@ -98,6 +98,17 @@ export function createAutoGenerate({ signal } = {}) {
   const complianceNote = el("p", { class: "auto-note text-sm", text: "ساخت انبوه اکانت و دور زدن محدودیتها بر خلاف قوانین سرویسدهنده است." });
   const error = el("p", { class: "auto-error", role: "alert", hidden: true });
   const connection = el("p", { class: "auto-error", role: "status", hidden: true });
+  const blockedNote = el("p", { class: "auto-error", role: "status", hidden: true });
+  const blockedClear = button({ label: "Clear blocked domains", variant: "quiet",
+    onClick: async () => {
+      try {
+        await api.post("/admin/dash/generator/blocked-domains/clear", {});
+        toast("Blocked domains cleared", "ok");
+        await refresh();
+      } catch (exception) {
+        showError("Could not clear blocked domains", exception);
+      }
+    } });
   const state = el("span");
   const progress = el("p", { class: "auto-progress", text: "Loading session status..." });
   const profile = el("p", { class: "auto-note" });
@@ -266,7 +277,7 @@ export function createAutoGenerate({ signal } = {}) {
   const workerEmpty = el("p", { class: "auto-note", text: "Attempt workers and their logs appear here while a session runs." });
   const workerBox = el("div", { class: "auto-workers-list" });
   const node = card({ title: "Auto Generate", body: [
-    form, error, connection,
+    form, error, connection, blockedNote,
     el("section", { class: "auto-session", "aria-label": "Auto Generate session" }, [
       el("div", { class: "auto-session-head" }, [state, progress,
         el("div", { class: "auto-actions" }, [pauseButton, resumeButton, stopButton, retryButton, reportButton])]),
@@ -356,6 +367,13 @@ export function createAutoGenerate({ signal } = {}) {
     ipChoices = data.ip_exits || [];
     poolAvailable = data.pool_available || 0;
     poolLabel.textContent = "Proxy pool (" + poolAvailable + ")";
+    const blocked = data.blocked_domains || [];
+    blockedNote.hidden = !blocked.length;
+    fill(blockedNote, blocked.length ? [
+      "z.ai refuses: " + blocked.map((domain) => "@" + domain).join(", ")
+        + " (EMAIL_DOMAIN_BLOCKED). Generation skips it. ",
+      blockedClear,
+    ] : []);
     if (!hydrated) {
       writeConfig(data.config);
       hydrated = true;
@@ -409,7 +427,7 @@ export function createAutoGenerate({ signal } = {}) {
     ])));
     const workers = data.workers || [];
     workerEmpty.hidden = !!workers.length;
-    clearWorkers.disabled = !workers.some((w) => w.state === "exited");
+    clearWorkers.disabled = !workers.some((w) => ["exited", "failed", "killed"].includes(w.state));
     fill(workerBox, workers.map((w) => workerCard(w, stopWorker, removeWorker, workerDetail)));
     const lines = (status.events || []).map(event => {
       const stamp = new Date(event.ts * 1000).toLocaleTimeString();

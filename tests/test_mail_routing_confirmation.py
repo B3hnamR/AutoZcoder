@@ -277,7 +277,7 @@ def test_email_setup_is_one_action_with_independent_readiness_checks():
     assert 'label: "Set up email"' in mail
     assert "How to create a Cloudflare token" in mail
     assert "Advanced / manual recovery" in mail
-    assert "An inbox test only proves the worker answers" in mail
+    assert "Send a real email to confirm delivery" in mail
     review = mail[mail.index("function routingRow("):mail.index("function ruleDestination(")]
     assert "ruleDestination(review.existing_rule)" in review
     assert "JSON.stringify(review.expected_rule, null, 2)" in review
@@ -287,7 +287,7 @@ def test_email_setup_is_one_action_with_independent_readiness_checks():
     setup = mail[mail.index("async function deploy("):mail.index("async function autoRoute(")]
     assert 'api.post("/admin/dash/generator/mail", {' in setup
     assert 'api.post("/admin/dash/generator/mail/deploy", {' in setup
-    assert "cf_token: token, cf_account_id: account" in setup
+    assert "...creds, cf_account_id: account" in setup
     assert "rememberRouting(r.routing)" in setup
     routing_handler = mail[mail.index("async function autoRoute("):mail.index("function keepRouting(")]
     assert "replaceExisting = false" in routing_handler

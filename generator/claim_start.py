@@ -375,7 +375,8 @@ def _plan_buckets(data: dict, plan_id: str) -> list:
 
 
 def _run_chain(token: str, plan_id: str, log, force_direct: bool,
-               zjwt=None, claim_attempts: int = 2, dry_run: bool = False):
+               zjwt=None, claim_attempts: int = 2, dry_run: bool = False,
+               refresh_cookie: str = ""):
     """One pass of the whole chain on the CURRENT route.
 
     dry_run stops after the preview: it proves whether the account is *offered*
@@ -389,7 +390,8 @@ def _run_chain(token: str, plan_id: str, log, force_direct: bool,
         if zjwt:
             break
         try:
-            zjwt, _ok = device_login(token, log=log, force_direct=force_direct)
+            zjwt, _ok = device_login(token, log=log, force_direct=force_direct,
+                                     refresh_cookie=refresh_cookie)
         except Exception as e:
             log(f'  claim_start: device login failed ({type(e).__name__}: {e})')
             zjwt = None
@@ -554,7 +556,7 @@ def _run_chain(token: str, plan_id: str, log, force_direct: bool,
 
 def claim_start(token: str, log=print, force_direct: bool = False,
                 plan_id: str = '', proxy_fallback=None,
-                dry_run: bool = False) -> dict:
+                dry_run: bool = False, refresh_cookie: str = "") -> dict:
     """Full Start Plan claim chain. Direct mode forbids proxy fallback.
 
     Direct requests ignore application/system proxy settings, not OS TUN routing.
@@ -565,7 +567,8 @@ def claim_start(token: str, log=print, force_direct: bool = False,
             proxy_fallback = False
         elif proxy_fallback is None:
             proxy_fallback = os.environ.get('ZAI_CLAIM_START_PROXY_FALLBACK', '1').strip() != '0'
-        res, zjwt = _run_chain(token, plan_id, log, force_direct, dry_run=dry_run)
+        res, zjwt = _run_chain(token, plan_id, log, force_direct, dry_run=dry_run,
+                               refresh_cookie=refresh_cookie)
         if res['claimed'] or not proxy_fallback:
             return res
         if not res.get('route_problem', True) or res.get('needs_captcha'):
@@ -581,7 +584,8 @@ def claim_start(token: str, log=print, force_direct: bool = False,
                     f'{n}/{FALLBACK_PROXIES} ({_redact(proxy)})')
                 os.environ['ZAI_PROXY'] = proxy
                 res2, zjwt = _run_chain(token, plan_id, log, force_direct=False,
-                                        zjwt=zjwt, claim_attempts=1, dry_run=dry_run)
+                                        zjwt=zjwt, claim_attempts=1, dry_run=dry_run,
+                                        refresh_cookie=refresh_cookie)
                 if res2['claimed']:
                     res2['via_proxy'] = _redact(proxy)
                     return res2

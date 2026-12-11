@@ -20,6 +20,18 @@ export async function copyAccountForSharing(accountId) {
   } catch (e) { toast("Could not export account: " + e.message, "err"); }
 }
 
+export async function copyAccountPassword(accountId) {
+  try {
+    const result = await api.get("/admin/accounts/" + encodeURIComponent(accountId) + "/password");
+    if (typeof result.password !== "string" || !result.password) {
+      toast("No saved password is available for this account.", "warn");
+      return;
+    }
+    const ok = await copyText(result.password);
+    toast(ok ? "Password copied." : "Clipboard unavailable; password was not copied.", ok ? "ok" : "err");
+  } catch (_) { toast("Could not copy password. A saved password and access from the gateway computer are required.", "err"); }
+}
+
 export async function copyAllAccountsForSharing() {
   const approved = await confirmDialog({
     title: "Copy all working accounts?",

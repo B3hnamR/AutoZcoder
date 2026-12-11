@@ -436,7 +436,9 @@ async def test_native_completion_rejects_bare_error_after_message_start(terminat
         await asyncio.wait_for(service.complete({'messages': [{'role': 'user', 'content': 'hi'}]},
                                                 model=MODEL, dialect='anthropic'), 2)
     assert failure.value.status == 529 and failure.value.code == '1305'
-    assert len(service.client.calls) == 1 and records[-1][3] == 529
+    # Buffered completions have sent nothing yet, so an overload is retried once;
+    # when no replacement stream can open, the original overload is reported.
+    assert len(service.client.calls) == 2 and records[-1][3] == 529
     account = await service.pool.find('one')
     assert account.state is AccountState.READY and account.in_flight == 0
 
@@ -498,6 +500,38 @@ async def test_unsupported_client_parks_briefly_and_names_the_cause():
     info = account.model_cap_info[MODEL]
     assert info["code"] == "CLIENT_NOT_SUPPORTED"
     assert account.model_caps[MODEL] - time.time() < 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('relayed', [False, True])
+async def test_confirmed_start_plan_ban_retires_account_and_rotates(relayed):
+    banned = Account(id='banned', access_token='fixture-banned')
+    ready = Account(id='ready', access_token='fixture-ready')
+    failure = response(status=405, error={
+        'code': '3012', 'message': 'Your Start Plan has been disabled for misuse.'})
+    fallback = response(START, STOP)
+    service, _ = service_for([failure, fallback], [banned, ready])
+    failed_relays = []
+    if relayed:
+        client = UpstreamClient.__new__(UpstreamClient)
+        client.cfg, client.pacing = service.cfg.upstream, None
+        client.relay_manager = SimpleNamespace(
+            get_relay_count=lambda: 1,
+            pick_relay_for_model=lambda model: {'url': 'https://relay.invalid'},
+            mark_relay_failed=failed_relays.append, mark_relay_ok=lambda url: None)
+        client._client = SimpleNamespace(build_request=lambda *a, **kw: object(),
+                                         send=AsyncMock(side_effect=[failure, fallback]))
+        service.client = client
+    handle = await service.open_stream({'messages': [{'role': 'user', 'content': 'hi'}]}, model=MODEL)
+    try:
+        assert handle.account is ready
+        assert banned.state is AccountState.DEAD
+        assert banned.death_reason == 'account_suspended'
+        assert banned.in_flight == 0
+        assert not failed_relays
+    finally:
+        await service._close(handle)
+        await service.pool.aclose()
 
 
 @pytest.mark.asyncio

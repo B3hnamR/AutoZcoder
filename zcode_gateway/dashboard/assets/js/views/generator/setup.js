@@ -1,7 +1,6 @@
-// Environment setup: python + packages + Chromium, and locating ZCODEAUTO.
-// Shared by the Generator and Proxy sections.
+// ZCODEAUTO folder picker shared by the Generator and Proxy sections.
 
-import { el, fill } from "../../core/dom.js";
+import { el } from "../../core/dom.js";
 import { api } from "../../core/api.js";
 import { toast } from "../../core/toast.js";
 import { card, button } from "../../core/ui.js";

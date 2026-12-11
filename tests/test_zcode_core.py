@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import json
 import time
 from pathlib import Path
@@ -7,7 +8,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from zcode_gateway.app import create_app
-from zcode_gateway.config import Config, ClientKey, Fingerprint
+from zcode_gateway.config import Config, ClientKey, Fingerprint, GLM54ReasoningConfig
 from zcode_gateway.credential_cipher import decrypt_aes_gcm
 from zcode_gateway.pool import Account, AccountState, PoolManager, Router
 from zcode_gateway.quota import parse_balance
@@ -16,7 +17,7 @@ from zcode_gateway.service import ChatService, UpstreamFailure, NoAccountsAvaila
 from zcode_gateway.store import Store, JsonlCapture
 from zcode_gateway.tokens import TokenManager
 from zcode_gateway.upstream import build_headers, iter_sse_events
-from zcode_gateway.zcode_bootstrap import ZCODE_OUTPUT_STYLE
+from zcode_gateway.zcode_bootstrap import ZCODE_OUTPUT_STYLE, DISCUSS_BEFORE_DIVERGING, EXECUTION_PACING
 from zcode_gateway.zcode_protocol import build_body, OpenAITranslator, MessageAccumulator, usage_openai
 from zcode_gateway.device_auth import DeviceLogin
 from tests_fixtures import sample_sse, sample_events, FakeClient, FakeResponse, frame
@@ -52,6 +53,223 @@ def test_effort_mapping(effort,expected):
     assert body['thinking']=={'type':'enabled'}
     assert body['max_tokens']==128000
     assert 'stream_options' not in body
+
+
+@pytest.mark.parametrize('native', [False, True])
+@pytest.mark.parametrize('effort,expected', [('low', 'low'), ('high', 'high'), ('max', 'high'),
+                                           ('light', 'low'), ('ultra', 'high'), (None, 'high')])
+def test_glm54_effort_ceiling_across_dialects(native, effort, expected):
+    request = {'messages': [{'role': 'user', 'content': 'hi'}], 'thinking': {'type': 'adaptive'}}
+    if effort is not None:
+        request['output_config'] = {'effort': effort, 'extra': 'preserve'}
+    payload = {'model': 'GLM-5.4', '_anthropic': request} if native else {'model': 'GLM-5.4', **request}
+    original = copy.deepcopy(payload)
+    body = build_body(payload, glm54_reasoning={'enabled': True, 'max_effort': 'high'})
+    assert body['output_config']['effort'] == expected
+    assert body['thinking']['type'] == 'enabled'
+    if native and effort is not None:
+        assert body['output_config']['extra'] == 'preserve'
+    assert payload == original
+
+
+@pytest.mark.parametrize('native', [False, True])
+@pytest.mark.parametrize('disabled', [
+    {'thinking': {'type': 'disabled'}}, {'thinking': {'type': False}},
+    {'thinking': {'type': 'off'}}, {'enable_thinking': False},
+    {'reasoning': {'enabled': False}}, {'reasoning_effort': 'none'},
+])
+def test_glm54_disabled_maps_to_low_only_with_policy(native, disabled):
+    request = {'messages': [{'role': 'user', 'content': 'hi'}], **disabled}
+    payload = {'model': 'GLM-5.4', '_anthropic': request} if native else {'model': 'GLM-5.4', **request}
+    body = build_body(payload, glm54_reasoning={'enabled': True})
+    assert body['thinking']['type'] == 'enabled'
+    assert body['output_config']['effort'] == 'low'
+    assert not any(key in body for key in ('enable_thinking', 'reasoning', 'reasoning_effort'))
+
+
+@pytest.mark.parametrize('native', [False, True])
+@pytest.mark.parametrize('history', ['follow_client', 'clear', 'preserve'])
+@pytest.mark.parametrize('client_value', [None, False, True])
+def test_glm54_thinking_history_override(native, history, client_value):
+    thinking = {'type': 'enabled'}
+    if client_value is not None:
+        thinking['clear_thinking'] = client_value
+    request = {'messages': [{'role': 'user', 'content': 'hi'}], 'thinking': thinking}
+    payload = {'model': 'GLM-5.4', '_anthropic': request} if native else {'model': 'GLM-5.4', **request}
+    body = build_body(payload, glm54_reasoning={'enabled': True, 'thinking_history': history})
+    expected = client_value if history == 'follow_client' else history == 'clear'
+    assert body['thinking'].get('clear_thinking') is expected
+    assert ('clear_thinking' in body['thinking']) is (expected is not None)
+
+
+@pytest.mark.parametrize('native', [False, True])
+def test_glm54_policy_off_preserves_native_effort_and_client_history(native):
+    request = {'messages': [{'role': 'user', 'content': 'hi'}],
+               'thinking': {'type': 'enabled', 'clear_thinking': False},
+               'output_config': {'effort': 'max'}}
+    payload = {'model': 'GLM-5.4', '_anthropic': request} if native else {'model': 'GLM-5.4', **request}
+    body = build_body(payload, glm54_reasoning={'enabled': False, 'max_effort': 'low', 'thinking_history': 'clear'})
+    assert body['output_config']['effort'] == 'max'
+    assert body['thinking']['clear_thinking'] is False
+
+
+@pytest.mark.parametrize('native', [False, True])
+def test_discuss_guidance_independent_and_not_duplicated(native):
+    request = {'messages': [{'role': 'user', 'content': 'hi'}]}
+    if native:
+        request['system'] = 'Caller system instructions'
+    payload = {'model': 'GLM-5.4', '_anthropic': request} if native else {'model': 'GLM-5.4', **request}
+    original = copy.deepcopy(payload)
+    policy = {'enabled': False, 'discuss_before_diverging': True}
+    body = build_body(payload, glm54_reasoning=policy)
+    assert len(body['system']) == 3
+    assert body['system'][-1]['text'].count(DISCUSS_BEFORE_DIVERGING) == 1
+    if native:
+        assert 'Caller system instructions' in body['system'][-1]['text']
+    again = build_body({'model': 'GLM-5.4', '_anthropic': body}, glm54_reasoning=policy)
+    assert again['system'] == body['system']
+    assert payload == original
+
+
+def test_glm54_policy_leaves_flash_unchanged():
+    payload = {'model': 'GLM-5.3-Flash', 'messages': [{'role': 'user', 'content': 'hi'}],
+               'reasoning_effort': 'max'}
+    policy = {'enabled': True, 'max_effort': 'low', 'thinking_history': 'clear',
+              'discuss_before_diverging': True, 'execution_pacing': True}
+    body = build_body(payload, glm54_reasoning=policy)
+    assert body['output_config']['effort'] == 'max'
+    assert 'clear_thinking' not in body['thinking']
+    assert DISCUSS_BEFORE_DIVERGING not in body['system'][-1]['text']
+    assert EXECUTION_PACING not in body['system'][-1]['text']
+    with pytest.raises(ValueError, match='disabling reasoning'):
+        build_body({**payload, 'reasoning_effort': 'none'}, glm54_reasoning=policy)
+
+
+def test_discuss_guidance_with_identity_only_bootstrap():
+    from zcode_gateway.zcode_bootstrap import ZCODE_IDENTITY
+
+    policy = {'discuss_before_diverging': True}
+    body = build_body({'model': 'GLM-5.4', 'messages': [{'role': 'user', 'content': 'hi'}]},
+                      harness=False, glm54_reasoning=policy)
+    assert body['system'][0]['text'] == ZCODE_IDENTITY
+    assert body['system'][1]['text'] == DISCUSS_BEFORE_DIVERGING
+    again = build_body({'model': 'GLM-5.4', '_anthropic': body}, harness=False, glm54_reasoning=policy)
+    assert again['system'] == body['system']
+
+
+@pytest.mark.parametrize('ceiling', ['low', 'high', 'max'])
+def test_glm54_native_missing_effort_uses_capped_default(ceiling):
+    payload = {'model': 'GLM-5.4', '_anthropic': {'messages': [{'role': 'user', 'content': 'hi'}],
+               'thinking': {'type': 'enabled'}}}
+    body = build_body(payload, default_effort='max', glm54_reasoning={'enabled': True, 'max_effort': ceiling})
+    assert body['output_config']['effort'] == ceiling
+
+
+def test_glm54_policy_preserves_native_tool_history_and_thinking():
+    native = {'thinking': {'type': 'enabled', 'budget_tokens': 4096}, 'messages': [
+        {'role': 'assistant', 'content': [{'type': 'thinking', 'thinking': 'previous', 'signature': 'opaque'},
+          {'type': 'tool_use', 'id': 'call', 'name': 'read', 'input': {'path': 'a'}}]},
+        {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'call', 'content': 'result'}]}]}
+    body = build_body({'model': 'GLM-5.4', '_anthropic': native}, cache_control=False,
+                      glm54_reasoning={'enabled': True, 'thinking_history': 'clear'})
+    assert body['messages'] == native['messages']
+    assert body['thinking'] == {'type': 'enabled', 'budget_tokens': 4096, 'clear_thinking': True}
+
+
+def test_reasoning_policy_uses_resolved_model_and_live_config(service):
+    service.registry.aliases['custom-model'] = 'GLM-5.4'
+    service.cfg.models.glm54_reasoning = GLM54ReasoningConfig(enabled=True, max_effort='low')
+    payload = {'model': 'custom-model', 'messages': [{'role': 'user', 'content': 'hi'}],
+               'reasoning_effort': 'max'}
+    assert service._build(payload)['output_config']['effort'] == 'low'
+    service.cfg.models.glm54_reasoning.max_effort = 'high'
+    assert service._build(payload)['output_config']['effort'] == 'high'
+    assert service._build({**payload, 'model': 'GLM-5.3-Flash'})['output_config']['effort'] == 'max'
+
+
+def test_reasoning_policy_does_not_resolve_routing_candidate_twice(service):
+    service.registry.aliases.update({'custom': 'GLM-5.4', 'GLM-5.4': 'GLM-5.3-Flash'})
+    service.cfg.models.glm54_reasoning = GLM54ReasoningConfig(
+        enabled=True, max_effort='low', thinking_history='clear', discuss_before_diverging=True)
+    candidate = service.registry.resolve('custom')
+    payload = {'model': candidate, 'messages': [{'role': 'user', 'content': 'hi'}],
+               'reasoning_effort': 'max'}
+    body = service._build(payload, model=candidate)
+    assert body['model'] == 'GLM-5.4'
+    assert body['output_config']['effort'] == 'low'
+    assert body['thinking']['clear_thinking'] is True
+    assert DISCUSS_BEFORE_DIVERGING in body['system'][-1]['text']
+
+
+@pytest.mark.parametrize('thinking', [None, {'type': 'enabled'}])
+def test_glm54_null_native_options_use_capped_default(thinking):
+    body = build_body({'model': 'GLM-5.4', '_anthropic': {
+        'messages': [{'role': 'user', 'content': 'hi'}], 'thinking': thinking,
+        'output_config': None}}, default_effort='max',
+        glm54_reasoning={'enabled': True, 'max_effort': 'high'})
+    assert body['output_config']['effort'] == 'high'
+    assert body['thinking']['type'] == 'enabled'
+
+
+@pytest.mark.parametrize('role', ['system', 'developer'])
+def test_discuss_guidance_already_in_openai_instructions_is_not_duplicated(role):
+    body = build_body({'model': 'GLM-5.4', 'messages': [
+        {'role': role, 'content': DISCUSS_BEFORE_DIVERGING}, {'role': 'user', 'content': 'hi'}]},
+        glm54_reasoning={'discuss_before_diverging': True})
+    assert json.dumps(body).count('Discuss Before Diverging') == 1
+
+
+def test_discuss_guidance_already_in_native_system_turn_is_not_duplicated():
+    body = build_body({'model': 'GLM-5.4', '_anthropic': {'messages': [
+        {'role': 'system', 'content': DISCUSS_BEFORE_DIVERGING}, {'role': 'user', 'content': 'hi'}]}},
+        glm54_reasoning={'discuss_before_diverging': True})
+    assert json.dumps(body).count('Discuss Before Diverging') == 1
+
+
+@pytest.mark.parametrize('native', [False, True])
+@pytest.mark.parametrize('harness', [False, True])
+@pytest.mark.parametrize('discuss', [False, True])
+def test_execution_pacing_independent_and_idempotent(native, harness, discuss):
+    request = {'messages': [{'role': 'user', 'content': 'hi'}]}
+    if native:
+        request['system'] = 'Preserve caller instructions'
+    payload = {'model': 'GLM-5.4', '_anthropic': request} if native else {'model': 'GLM-5.4', **request}
+    original = copy.deepcopy(payload)
+    policy = {'enabled': False, 'execution_pacing': True, 'discuss_before_diverging': discuss}
+    baseline = build_body(payload, harness=harness)
+    body = build_body(payload, harness=harness, glm54_reasoning=policy)
+    assert body['messages'] == baseline['messages']
+    assert body['thinking'] == baseline['thinking']
+    assert body.get('output_config') == baseline.get('output_config')
+    system = '\n'.join(block['text'] for block in body['system'])
+    assert system.count(EXECUTION_PACING) == 1
+    assert (DISCUSS_BEFORE_DIVERGING in system) is discuss
+    if harness:
+        assert len(body['system']) == 3
+    if native:
+        assert 'Preserve caller instructions' in system
+    again = build_body({'model': 'GLM-5.4', '_anthropic': body}, harness=harness, glm54_reasoning=policy)
+    assert again['system'] == body['system']
+    assert payload == original
+
+
+@pytest.mark.parametrize('role', ['system', 'developer'])
+def test_execution_pacing_in_client_instructions_not_duplicated(role):
+    body = build_body({'model': 'GLM-5.4', 'messages': [
+        {'role': role, 'content': EXECUTION_PACING}, {'role': 'user', 'content': 'hi'}]},
+        glm54_reasoning={'execution_pacing': True, 'discuss_before_diverging': True})
+    assert json.dumps(body).count('# Execution Pace') == 1
+    assert DISCUSS_BEFORE_DIVERGING in body['system'][-1]['text']
+
+
+def test_execution_pacing_off_by_default_and_updates_live(service):
+    payload = {'model': 'GLM-5.4', 'messages': [{'role': 'user', 'content': 'hi'}]}
+    assert EXECUTION_PACING not in json.dumps(service._build(payload))
+    service.cfg.models.glm54_reasoning.execution_pacing = True
+    assert EXECUTION_PACING in service._build(payload)['system'][-1]['text']
+    assert EXECUTION_PACING not in json.dumps(service._build({**payload, 'model': 'GLM-5.3-Flash'}))
+    service.cfg.models.glm54_reasoning.execution_pacing = False
+    assert EXECUTION_PACING not in json.dumps(service._build(payload))
 
 def test_native_blocks_preserved():
     native={'model':'glm-5.4','messages':[{'role':'assistant','content':[
@@ -108,6 +326,40 @@ def test_zcode_headers():
 def test_multiline_sse():
     assert iter_sse_events('event: ping\r\ndata: {\r\ndata: "type":"ping"\r\ndata: }\r\n\r\n')==[{'type':'ping'}]
 
+
+@pytest.mark.parametrize('model,with_thinking', [('GLM-5.4', False), ('GLM-5.3-Flash', True)])
+def test_desktop_420_stream_shape(model, with_thinking):
+    events = sample_events()
+    events[0]['message']['model'] = model
+    if not with_thinking:
+        events = [events[0], *events[5:]]
+        for event in events:
+            if 'index' in event:
+                event['index'] = 0
+    events.insert(1, {'type': 'ping'})
+    events[-2]['usage'] = {
+        'input_tokens': 4, 'output_tokens': 2, 'cache_read_input_tokens': 8,
+        'server_tool_use': {'web_search_requests': 0}, 'service_tier': 'standard',
+    }
+    native = MessageAccumulator()
+    translator = OpenAITranslator(model, include_usage=True)
+    chunks = []
+    for event in iter_sse_events(b''.join(map(frame, events)).decode()):
+        native.feed(event)
+        chunks.extend(translator.feed(event))
+    result = native.finish()
+    assert native.stopped and result['stop_reason'] == 'end_turn'
+    assert result['content'][-1]['text'] == 'hello'
+    assert result['usage']['server_tool_use'] == {'web_search_requests': 0}
+    deltas = [choice['delta'] for chunk in chunks for choice in chunk['choices']]
+    assert ''.join(delta.get('content', '') for delta in deltas) == 'hello'
+    assert any('reasoning_content' in delta for delta in deltas) is with_thinking
+    if with_thinking:
+        assert result['content'][0]['signature'] == 'opaque_signature'
+    assert chunks[-2]['choices'][0]['finish_reason'] == 'stop'
+    assert chunks[-1]['usage']['total_tokens'] == 14
+    assert chunks[-1]['usage']['prompt_tokens_details'] == {'cached_tokens': 8}
+
 @pytest.mark.parametrize('limit', [0, -1, False, '32'])
 def test_invalid_token_limits_rejected(limit):
     with pytest.raises(ValueError):
@@ -117,16 +369,21 @@ def test_invalid_token_limits_rejected(limit):
 def test_six_capture_variants(fixture):
     captured=json.loads(fixture.read_text(encoding='utf-8'))
     native=MessageAccumulator()
-    translator=OpenAITranslator(captured['model'])
+    # The usage chunk is opt-in (stream_options.include_usage), as in OpenAI's API.
+    translator=OpenAITranslator(captured['model'], include_usage=True)
+    plain=OpenAITranslator(captured['model'])
     chunks=[]
+    plain_chunks=[]
     for event in captured['events']:
         native.feed(event)
         chunks.extend(translator.feed(event))
+        plain_chunks.extend(plain.feed(event))
     result=native.finish()
     assert native.stopped
     assert result['stop_reason']=='end_turn'
     assert any(block['type']=='text' for block in result['content'])
     assert chunks[-1]['usage']==usage_openai(result['usage'])
+    assert all('usage' not in chunk for chunk in plain_chunks)
     assert build_body({'model':captured['model'],'messages':[{'role':'user','content':'hi'}],
                        'reasoning_effort':captured['effort']})['output_config']['effort']==captured['effort']
 

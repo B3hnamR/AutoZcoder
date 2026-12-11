@@ -150,6 +150,42 @@ async def test_purge_keeps_pending_account_before_and_after_window_start(tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_purge_removes_confirmed_suspensions_and_keeps_other_accounts(tmp_path):
+    ban_message = "Your Start Plan has been disabled for misuse."
+    accounts = []
+    for ident in ('confirmed', 'legacy', 'ordinary', 'expired', 'history'):
+        snapshot = tmp_path / f'{ident}.txt'
+        snapshot.write_text(f'account_id: {ident}\naccess_token: fixture-{ident}\n', encoding='utf-8')
+        accounts.append(Account(id=ident, access_token=f'fixture-{ident}', notes={
+            'file': snapshot.name, 'quotas': {'GLM-5.4': {'remaining': 10}},
+        }))
+    confirmed, legacy, ordinary, expired, history = accounts
+    for account, message, remaining in (
+        (confirmed, ban_message, 3600),
+        (ordinary, 'This model is suspended until the next reset.', 3600),
+        (expired, ban_message, -3600),
+    ):
+        account.model_caps['GLM-5.4'] = time.time() + remaining
+        account.model_cap_info['GLM-5.4'] = {'message': message}
+    legacy.last_error = 'ACCOUNT_SUSPENDED'
+    history.error_history.append({'code': 'ACCOUNT_SUSPENDED', 'message': ban_message})
+    cfg = Config()
+    cfg.accounts.dir = str(tmp_path)
+    pool = PoolManager(cfg.pool, accounts)
+    state = SimpleNamespace(pool=pool, cfg=cfg)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(app_state=state)))
+    try:
+        result = await api_admin.purge_drained_accounts(request, key='fixture')
+        assert {item['id']: item['file_deleted'] for item in result['purged']} == {
+            'confirmed': True, 'legacy': True,
+        }
+        assert await pool.all() == [ordinary, expired, history]
+        assert {path.name for path in tmp_path.glob('*.txt')} == {'ordinary.txt', 'expired.txt', 'history.txt'}
+    finally:
+        await pool.aclose()
+
+
+@pytest.mark.asyncio
 async def test_reviewed_purge_rejects_changed_candidates(tmp_path):
     cfg = Config()
     cfg.accounts.dir = str(tmp_path)

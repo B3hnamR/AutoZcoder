@@ -25,7 +25,8 @@ sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 sys.stderr.reconfigure(encoding='utf-8', errors='replace')
 
 from utils import BROWSER_ARGS
-from plan_check import APP_VERSION, _request, client_timezone, direct_requests
+from plan_check import (APP_VERSION, _request, client_timezone, direct_requests,
+                        refresh_chat_session)
 
 # NOTE: playwright is imported lazily inside claim_invite(). The referral
 # helpers below (referral_summary / send_one_message) are imported by the
@@ -677,7 +678,8 @@ def _oauth_request(method, url, **kw):
 
 
 @_direct_proxy_while
-def device_login(chat_token, log=print, force_direct: bool = False):
+def device_login(chat_token, log=print, force_direct: bool = False,
+                 refresh_cookie: str = ""):
     """Full desktop-app-equivalent login:
     cli/init -> authorize (chat token approves) -> cli/poll ready
     -> report_login_device (app_login_success telemetry) -> zai_login.
@@ -738,20 +740,40 @@ def device_login(chat_token, log=print, force_direct: bool = False):
         log(f'  invite: device init failed {r.status_code} {r.text[:120]}')
         return None, False
 
-    r = _oauth_request('POST', AUTHORIZE, headers={
+    auth_h = {
         'authorization': 'Bearer ' + chat_token,
         'content-type': 'application/x-www-form-urlencoded',
         'x-region': 'overseas', 'origin': 'https://chat.z.ai',
+        'x-webui-csrf': '1',
         'user-agent': 'Mozilla/5.0',
-    }, data={'client_id': client_id,
-             'redirect_uri': redirect_uri,
-             'state': state, 'response_type': response_type,
-             'action': 'approve'}, timeout=30, verify=_VERIFY)
+    }
+    auth_form = {'client_id': client_id,
+                 'redirect_uri': redirect_uri,
+                 'state': state, 'response_type': response_type,
+                 'action': 'approve'}
+    r = _oauth_request('POST', AUTHORIZE, headers=auth_h, data=auth_form,
+                       timeout=30, verify=_VERIFY)
     try:
         rj = r.json()
     except Exception:
         rj = {}
     m = _re.search(r'code=(code-[0-9a-fA-F]+)', str(rj.get('redirect_url', '')))
+    if not m and refresh_cookie:
+        # chat.z.ai rejects the legacy signup token after its 2026-12-07
+        # session change; the stored refresh cookie upgrades it in place.
+        fresh, _rotated = refresh_chat_session(chat_token, refresh_cookie, log=log)
+        if fresh:
+            chat_token = fresh
+            auth_h['authorization'] = 'Bearer ' + fresh
+            r = _oauth_request('POST', AUTHORIZE, headers=auth_h,
+                               data=auth_form, timeout=30, verify=_VERIFY)
+            try:
+                rj = r.json()
+            except Exception:
+                rj = {}
+            m = _re.search(r'code=(code-[0-9a-fA-F]+)', str(rj.get('redirect_url', '')))
+            if m:
+                log('  invite: session refreshed to token_v2')
     if not m:
         log(f'  invite: device authorize failed {r.status_code} {r.text[:120]}')
         return None, False

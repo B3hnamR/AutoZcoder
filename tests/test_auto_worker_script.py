@@ -33,7 +33,7 @@ def worker(monkeypatch, tmp_path):
     functions = {
         'env_on', 'env_flag', '_auto_result', '_publish_auto_result',
         '_save_auto_route_metadata', '_account_profile', '_main', 'main', 'set_proxy', 'pw_proxy',
-        '_redact_proxy',
+        '_redact_proxy', 'credential_line',
     }
     tree = ast.parse(SOURCE.read_text(encoding='utf-8'))
     module = ast.Module(
@@ -75,6 +75,7 @@ def worker(monkeypatch, tmp_path):
         '_secret_filter': Mock(),
         'generate_human_name': Mock(return_value='Fixture User'),
         '_enter_signup_form': Mock(),
+        'LAST_REFRESH_COOKIE': '',
     }
     exec(compile(module, str(SOURCE), 'exec'), ns)
     return types.SimpleNamespace(ns=ns, mail=mail, plan=plan, claim=claim)
@@ -141,7 +142,8 @@ def test_direct_overrides_inherited_proxy_and_pool(worker, monkeypatch, capsys):
     assert 'ZAI_PROXY' not in os.environ
     worker.ns['pick_verified_proxy'].assert_not_called()
     worker.claim.claim_start.assert_called_once_with(
-        'PRIVATE_TOKEN', log=worker.ns['logger'].info, force_direct=True, proxy_fallback=False)
+        'PRIVATE_TOKEN', log=worker.ns['logger'].info, force_direct=True,
+        refresh_cookie='', proxy_fallback=False)
 
 
 def test_proxy_picks_route_before_mail_and_uses_claim_route(worker, monkeypatch, capsys):
@@ -155,7 +157,8 @@ def test_proxy_picks_route_before_mail_and_uses_claim_route(worker, monkeypatch,
     assert observed == ['socks5://proxy.test:1080']
     assert os.environ['ZAI_PROXY'] == 'socks5://proxy.test:1080'
     worker.claim.claim_start.assert_called_once_with(
-        'PRIVATE_TOKEN', log=worker.ns['logger'].info, force_direct=False, proxy_fallback=False)
+        'PRIVATE_TOKEN', log=worker.ns['logger'].info, force_direct=False,
+        refresh_cookie='', proxy_fallback=False)
 
 
 def test_proxy_plancheck_failure_does_not_retry_direct(worker, monkeypatch, capsys):
@@ -291,7 +294,9 @@ def test_finish_failure_never_enters_success_or_signup_retry(worker, monkeypatch
 @pytest.fixture
 def signup_flow(worker, monkeypatch):
     names = {'signup', '_save_recovery_account', 'jwt_payload', 'token_email', 'is_guest_token',
-             '_captcha_verify_hook', '_captcha_options_hook', '_signup_payload'}
+             '_captcha_verify_hook', '_captcha_options_hook', '_signup_payload',
+             'finish_signup_token', '_read_refresh_cookie',
+             'credential_line'}
     tree = ast.parse(SOURCE.read_text(encoding='utf-8'))
     module = ast.Module(body=[node for node in tree.body
                              if isinstance(node, ast.FunctionDef) and node.name in names],
@@ -313,7 +318,7 @@ def signup_flow(worker, monkeypatch):
 
     def evaluate(script, arg=None):
         if arg:
-            stage = arg['path'].rsplit('/', 1)[-1]
+            stage = arg['path'].split('?')[0].rsplit('/', 1)[-1]
             posts.append(stage)
             return responses[stage]
         if 'localStorage' in script:

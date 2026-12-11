@@ -210,6 +210,47 @@ def is_guest_token(token: str) -> bool:
     return em.endswith('@guest.com') or em.startswith('guest-')
 
 
+# chat.z.ai hands the renewable session grant to finish_signup (cookie) and
+# rotates it on /auths/refresh. The claim runs seconds later in this same
+# process, so a module-level slot carries it without changing signup()'s
+# string return contract.
+LAST_REFRESH_COOKIE = ''
+
+
+def finish_signup_token(body) -> str:
+    """Session token from either protocol shape.
+
+    token_v2 answers {code, data:{user, token}}; the legacy shape nests it at
+    user.token. Returns '' when neither is present."""
+    if not isinstance(body, dict):
+        return ""
+    data = body.get('data') if isinstance(body.get('data'), dict) else {}
+    user = body.get('user') if isinstance(body.get('user'), dict) else {}
+    return str(data.get('token') or user.get('token') or "")
+
+
+def credential_line(email: str, password: str, token: str) -> str:
+    """One accounts-file row: email:password[:refresh_cookie]:token.
+
+    The session grant sits before the token so every reader that keys on
+    `parts[-1]` keeps working."""
+    grant = f":{LAST_REFRESH_COOKIE}" if LAST_REFRESH_COOKIE else ""
+    return f"{email}:{password}{grant}:{token}\n"
+
+
+def _read_refresh_cookie(context) -> str:
+    # context.cookies(url) filters by PATH: the grant lives on
+    # Path=/api/v1/auths, so a bare origin lookup misses it.
+    try:
+        for c in context.cookies():
+            if (c.get('name') == '__Secure-owui_refresh'
+                    and 'chat.z.ai' in (c.get('domain') or '')):
+                return c.get('value', '') or ''
+    except Exception:
+        pass
+    return ''
+
+
 # The app sends a data: URI avatar in finish_signup (not "/user.png"); match it.
 AVATAR_DATA_URI = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC"
                    "AAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
@@ -259,6 +300,35 @@ def env_on(name):
     return os.environ.get(name, '').strip() == '1'
 
 
+def _blocked_domains_path():
+    """Where a refused email domain is remembered, shared with the gateway."""
+    base = os.environ.get('ZAI_OUTPUT_DIR') or ''
+    return Path(base) / 'blocked_domains.txt' if base else None
+
+
+def _remember_blocked_domain(domain):
+    """Record a domain z.ai refused with EMAIL_DOMAIN_BLOCKED (idempotent).
+
+    Every retry on the same domain fails the same way, so the gateway reads
+    this file to skip the domain and refuse a run that has nothing left.
+    """
+    domain = (domain or '').strip().lower()
+    path = _blocked_domains_path()
+    if not domain or path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        known = {ln.split('\t')[0].strip().lower() for ln in
+                 path.read_text(encoding='utf-8', errors='ignore').splitlines()
+                 if ln.strip()} if path.exists() else set()
+        if domain in known:
+            return
+        with open(path, 'a', encoding='utf-8') as f:
+            f.write(f"{domain}\t{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n")
+    except OSError:
+        pass
+
+
 def _auto_result(category='failed', email=None):
     """Diagnostics only; the manager verifies billing and registration itself."""
     messages = {
@@ -267,6 +337,7 @@ def _auto_result(category='failed', email=None):
         'captcha_failed': 'Captcha verification did not complete.',
         'browser_failed': 'Browser setup or signup page interaction failed.',
         'finish_signup_failed': 'Signup finalization failed without an account token; see private recovery output.',
+        'email_domain_blocked': 'z.ai refuses this email domain (EMAIL_DOMAIN_BLOCKED). Change the domain.',
         'pool_empty': 'No verified proxy is available.',
         'rate_limited': 'Signup was rate limited.',
         'no_plan': 'Account created without a confirmed Start Plan.',
@@ -646,6 +717,13 @@ def fetch_captcha_config():
         return {}
 
 
+def _signup_password(symbols: str) -> str:
+    rng = random.SystemRandom()
+    chars = rng.choices(string.ascii_letters + string.digits + symbols, k=15)
+    chars.insert(rng.randrange(16), rng.choice(string.digits))
+    return ''.join(chars)
+
+
 class MailTM:
 
     def __init__(self):
@@ -696,7 +774,7 @@ class MailTM:
 
         username = ''.join(random.choices(string.ascii_lowercase + string.digits, k=10))
         self.email = f"{username}@{domain}"
-        self.password = ''.join(random.choices(string.ascii_letters + string.digits + '!@#$%^&*', k=16))
+        self.password = _signup_password('!@#$%^&*')
 
         payload = {
             'address': self.email,
@@ -1230,11 +1308,13 @@ def signup(email, password, mail=None):
 
                 username = name
                 signup_status = None
+                signup_body = ''
                 app_fired = _signup_fired()
                 if app_fired:
                     # The app already submitted on captcha pass. Re-POSTing would double
                     # submit and trip the 45s per-email rate limit.
                     signup_status = captured['status'] or 200
+                    signup_body = captured['body'] or ''
                     logger.info(f"App already submitted signup (status={signup_status}) "
                                 f"— not re-POSTing")
                 elif captcha_param:
@@ -1242,9 +1322,40 @@ def signup(email, password, mail=None):
                                    _signup_payload(name, email, password, captcha_param),
                                    signup_headers)
                     signup_status = r['status']
+                    signup_body = str(r['body'] or '')
                     logger.info(f"signup: status={r['status']} body={str(r['body'])[:300]}")
                 else:
                     logger.warning("No captcha_verify_param — cannot POST signup")
+
+                # z.ai can refuse an entire email domain up front:
+                #   400 {"detail":{"code":"EMAIL_DOMAIN_BLOCKED","retriable":false}}
+                # No retry on the same domain can succeed, so record it and
+                # stop instead of burning a fresh email + captcha per attempt.
+                if signup_status and signup_status >= 400:
+                    code = ''
+                    try:
+                        detail = (json.loads(signup_body or '{}') or {}).get('detail') or {}
+                        code = str(detail.get('code') or '')
+                    except Exception:
+                        if 'EMAIL_DOMAIN_BLOCKED' in signup_body:
+                            code = 'EMAIL_DOMAIN_BLOCKED'
+                    if code == 'EMAIL_DOMAIN_BLOCKED':
+                        domain = email.rsplit('@', 1)[-1].lower() if '@' in email else ''
+                        _remember_blocked_domain(domain)
+                        logger.error(
+                            f"signup rejected: EMAIL_DOMAIN_BLOCKED — z.ai no longer "
+                            f"accepts @{domain}; recorded so generation skips it "
+                            f"(change or re-verify the domain)")
+                        notify_gateway('generator',
+                                       f"Email domain @{domain} is blocked by z.ai — "
+                                       f"generation will not use it until cleared",
+                                       level='warning')
+                        try:
+                            browser.close()
+                        except Exception:
+                            pass
+                        _rm_profile(account_profile)
+                        return 'EMAIL_DOMAIN_BLOCKED'
 
                 # --- Direct-API verify + finish --------------------------------------
                 verify_token = None
@@ -1317,19 +1428,31 @@ def signup(email, password, mail=None):
                     verify_status = r['status']
                     logger.info(f"verify_email: status={r['status']} body={str(r['body'])[:200]}")
                     # finish_signup returns the session token in its body:
-                    #   {"success":true,"user":{"token":"eyJ...","email":"..."}}
+                    #   {... "data":{"user":{...},"token":"eyJ..."}}
+                    # chat.z.ai only mints a WEBSESSION (token_v2) session when
+                    # asked with session_mode=token_v2 + x-webui-csrf; the
+                    # default legacy token is rejected at authorize since the
+                    # 2026-12-07 session change ("User not logged in").
                     # The manual capture used a data: URI avatar, so match that.
-                    r = _page_post('/api/v1/auths/finish_signup',
-                                   {'username': username, 'email': email, 'token': verify_token,
-                                    'password': password,
-                                    'profile_image_url': AVATAR_DATA_URI,
-                                    'sso_redirect': None},
-                                   finish_headers)
+                    finish_body = {'username': username, 'email': email,
+                                   'token': verify_token, 'password': password,
+                                   'profile_image_url': AVATAR_DATA_URI,
+                                   'sso_redirect': None}
+                    finish_csrf = dict(finish_headers, **{'x-webui-csrf': '1'})
+                    r = _page_post('/api/v1/auths/finish_signup?session_mode=token_v2',
+                                   finish_body, finish_csrf)
+                    # A 5xx means the finalizer ran (and may have created the
+                    # account already); only an unknown-protocol answer is worth
+                    # a legacy retry.
+                    if r['status'] in (400, 404, 405, 422):
+                        logger.info(f"finish_signup token_v2 {r['status']} — retrying legacy")
+                        r = _page_post('/api/v1/auths/finish_signup', finish_body,
+                                       finish_headers)
                     finish_status = r['status']
-                    logger.info(f"finish_signup: status={r['status']} body={str(r['body'])[:200]}")
+                    logger.info("finish_signup: status=%s", finish_status)
                     try:
                         fj = json.loads(r['body'])
-                        finish_token = (fj.get('user') or {}).get('token')
+                        finish_token = finish_signup_token(fj)
                         if finish_token:
                             logger.info(f"finish_signup issued token "
                                         f"(email={token_email(finish_token)})")
@@ -1339,7 +1462,7 @@ def signup(email, password, mail=None):
                         # Captured live 2026-10-22: the worker retried the SAME direct
                         # route 5 times against a 10-HOUR IP lockout, burning an email
                         # + captcha + verify cycle per retry for nothing.
-                        det = (fj.get('detail') or {})
+                        det = (fj.get('detail') or (fj.get('data') or {}).get('detail') or {})
                         if r['status'] == 429 and det.get('code') == 'SIGNUP_RATE_LIMITED':
                             finish_rate_limited = (
                                 int(det.get('retry_after_seconds') or 0),
@@ -1374,7 +1497,10 @@ def signup(email, password, mail=None):
                         logger.debug('Could not read fallback browser session storage')
 
                 if token:
-                    logger.info(f"Account token email={token_email(token)}")
+                    global LAST_REFRESH_COOKIE
+                    LAST_REFRESH_COOKIE = _read_refresh_cookie(context)
+                    logger.info(f"Account token email={token_email(token)}"
+                                + (f" (refresh grant saved)" if LAST_REFRESH_COOKIE else ""))
                     browser.close()
                     _rm_profile(account_profile)
                     return token
@@ -1507,8 +1633,7 @@ class CatchAllMail:
             return False
         local = 'zai' + ''.join(random.choices(string.ascii_lowercase + string.digits, k=10))
         self.email = f"{local}@{self._pick_domain()}"
-        self.password = ''.join(random.choices(
-            string.ascii_letters + string.digits + "!@#$%*", k=16))
+        self.password = _signup_password('!@#$%*')
         return True
 
     def get_token(self) -> bool:
@@ -1707,6 +1832,7 @@ def _main(auto_result=None):
     unverified = 0
     ip_limited = 0
     finish_failed = 0
+    domain_blocked = 0
 
     # Retry count + routing mode resolved ONCE, before the loop — the panel
     # sends ZAI_PROXY_RETRIES and it must govern the retry loop below.
@@ -1752,7 +1878,8 @@ def _main(auto_result=None):
             result = signup(email, password, mail)
             # SIGNUP_UNVERIFIED is a HARD failure (account exists, cannot be
             # completed) — never retry it with a fresh email/proxy
-            if result in ('SIGNUP_UNVERIFIED', 'SIGNUP_FINISH_FAILED', 'MAIL_TIMEOUT') or pr >= max_proxy_retries:
+            if result in ('SIGNUP_UNVERIFIED', 'SIGNUP_FINISH_FAILED',
+                          'MAIL_TIMEOUT', 'EMAIL_DOMAIN_BLOCKED') or pr >= max_proxy_retries:
                 break
             # SIGNUP_IP_LIMITED: the account exists (saved to recovery) but the
             # ROUTE is poisoned for the lockout window. Retrying the same route
@@ -1809,6 +1936,14 @@ def _main(auto_result=None):
                     'captcha_failed' if result == 'CAPTCHA_FAILED' else 'browser_failed', email))
             continue
 
+        if result == 'EMAIL_DOMAIN_BLOCKED':
+            if auto:
+                auto_result.update(_auto_result('email_domain_blocked', email))
+            domain_blocked += 1
+            logger.error('Stopping this worker: the email domain is blocked by z.ai '
+                         '(change the domain, or clear blocked_domains.txt)')
+            break
+
         if result == 'SIGNUP_FINISH_FAILED':
             if auto:
                 auto_result.update(_auto_result('finish_signup_failed', email))
@@ -1864,7 +1999,9 @@ def _main(auto_result=None):
                     try:
                         from plan_check import check_account_plan
                         try:
-                            plan = check_account_plan(token, log=logger.info)
+                            plan = check_account_plan(
+                                token, log=logger.info,
+                                refresh_cookie=LAST_REFRESH_COOKIE)
                         except Exception as e:
                             if auto or env_on('ZAI_REQUIRE_PROXY'):
                                 raise   # strict routes never retry directly
@@ -1874,7 +2011,9 @@ def _main(auto_result=None):
                                            f"— retrying direct")
                             saved = os.environ.pop('ZAI_PROXY', None)
                             try:
-                                plan = check_account_plan(token, log=logger.info)
+                                plan = check_account_plan(
+                                    token, log=logger.info,
+                                    refresh_cookie=LAST_REFRESH_COOKIE)
                             finally:
                                 if saved:
                                     os.environ['ZAI_PROXY'] = saved
@@ -1885,7 +2024,7 @@ def _main(auto_result=None):
                         logger.warning(f"plan check failed: {e}")
 
                 with open(ACC_FILE, 'a') as f:
-                    f.write(f"{email}:{password}:{token}\n")
+                    f.write(credential_line(email, password, token))
 
                 # Start Plan claim (billing preview + marketing feed -> billing/claim).
                 # The signup grant was removed: a fresh account is NOT given a
@@ -1914,6 +2053,7 @@ def _main(auto_result=None):
                         from claim_start import claim_start as run_claim_start
                         rc = run_claim_start(token, log=logger.info,
                                              force_direct=auto and route_policy == 'direct',
+                                             refresh_cookie=LAST_REFRESH_COOKIE,
                                              **({'proxy_fallback': False} if auto else {}))
                         start_plan = bool(rc.get('claimed'))
                         start_plan_id = rc.get('plan_id') or ''
@@ -1998,20 +2138,20 @@ def _main(auto_result=None):
                 if starter:
                     starter_count += 1
                     with open(STARTER_FILE, 'a', encoding='utf-8') as f:
-                        f.write(f"{email}:{password}:{token}\n")
+                        f.write(credential_line(email, password, token))
                     if start_plan:
                         with open(os.path.join(RESULTS_DIR, f'startplan{OUT_SUFFIX}.txt'),
                                   'a', encoding='utf-8') as f:
-                            f.write(f"{email}:{password}:{token}\n")
+                            f.write(credential_line(email, password, token))
                         logger.info(f"Account {i+1} Start Plan claimed -> "
                                     f"startplan{OUT_SUFFIX}.txt")
                 if global_build:
                     with open(os.path.join(OUTPUT_DIR, 'starter100m.txt'), 'a', encoding='utf-8') as f:
-                        f.write(f"{email}:{password}:{token}\n")
+                        f.write(credential_line(email, password, token))
                     logger.info(f"Account {i+1} 100M Global Build active -> {STARTER_FILE}100m")
                 if giveaway500:
                     with open(os.path.join(OUTPUT_DIR, 'accounts500m.txt'), 'a', encoding='utf-8') as f:
-                        f.write(f"{email}:{password}:{token}\n")
+                        f.write(credential_line(email, password, token))
                     logger.info(f"Account {i+1} 500M giveaway claimed -> accounts500m.txt")
 
                 logger.info(f"Account {i+1} created with an account token (not logged)")
@@ -2029,6 +2169,8 @@ def _main(auto_result=None):
         print(f"{unverified + ip_limited + finish_failed} recoverable in recovery_accounts.txt "
               f"({unverified} unverified, {ip_limited} finish_signup IP-limited, "
               f"{finish_failed} finish_signup failed)")
+    if domain_blocked:
+        print("email domain is blocked by z.ai (EMAIL_DOMAIN_BLOCKED) — change the domain")
     print(f"{verification_needed} need email verification")
     print(f"{ACC_FILE}")
     print(f"{_log_file}")

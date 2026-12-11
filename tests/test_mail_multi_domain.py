@@ -15,6 +15,15 @@ from zcode_gateway.generator import GeneratorManager
 MAIN = Path(__file__).resolve().parents[1] / "generator" / "main.py"
 
 
+def _load_mail_class(name, namespace):
+    tree = ast.parse(MAIN.read_text(encoding="utf-8"))
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == name)
+    password = next(n for n in tree.body
+                    if isinstance(n, ast.FunctionDef) and n.name == "_signup_password")
+    exec(compile(ast.Module([password, cls], []), str(MAIN), "exec"), namespace)
+    return namespace[name]
+
+
 @pytest.fixture
 def mgr(tmp_path):
     m = GeneratorManager(tmp_path, data_dir=tmp_path)
@@ -73,15 +82,12 @@ def test_removing_active_domain_falls_back(mgr):
 
 def _catch_all_mail_class(env, mail_domains=("stale.example",)):
     """Load CatchAllMail from generator/main.py without running the script."""
-    tree = ast.parse(MAIN.read_text(encoding="utf-8"))
-    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "CatchAllMail")
     ns = {"os": SimpleNamespace(environ=env), "random": random, "string": string,
           "logging": logging, "json": json, "Path": Path,
           "__file__": str(MAIN.parent / "no-such-dir" / "main.py"),
           "CONFIG": {"mail_domains": list(mail_domains), "mail_domain": ""},
           "_secret_filter": SimpleNamespace(remember=lambda _v: None)}
-    exec(compile(ast.Module([cls], []), str(MAIN), "exec"), ns)
-    return ns["CatchAllMail"]
+    return _load_mail_class("CatchAllMail", ns)
 
 
 def test_signup_worker_rotates_across_env_domains():
@@ -101,6 +107,24 @@ def test_signup_worker_single_domain_without_list():
     assert mail.email.endswith("@a.com")
 
 
+@pytest.mark.parametrize('catch_all', [True, False])
+def test_generated_signup_password_contains_a_digit_even_when_all_random_choices_are_letters(monkeypatch, catch_all):
+    monkeypatch.setattr(random, 'SystemRandom', lambda: SimpleNamespace(
+        choices=lambda _alphabet, *, k: ['a'] * k, randrange=lambda _n: 5,
+        choice=lambda alphabet: alphabet[0]))
+    if catch_all:
+        mail = _catch_all_mail_class({"ZAI_MAIL_DOMAIN": "a.com"})()
+    else:
+        cls = _load_mail_class("MailTM", {"random": random, "string": string,
+                                        "logger": logging.getLogger("test-mail-tm")})
+        mail = cls.__new__(cls)
+        mail.base_url = "https://mail.example.test"
+        mail.get_domain = lambda: "a.com"
+        mail.session = SimpleNamespace(post=lambda *args, **kwargs: SimpleNamespace(status_code=201, json=dict))
+    assert mail.create_account()
+    assert mail.password == 'aaaaa0aaaaaaaaaa'
+
+
 MAIL_JS = (Path(__file__).resolve().parents[1] / "zcode_gateway" / "dashboard" / "assets"
            / "js" / "views" / "generator" / "mail.js")
 VALID = ["b3hnamr.me", "mail.example.co.uk", "xn--d1acufc.xn--p1ai", "example.xn--p1ai"]
@@ -111,6 +135,19 @@ INVALID = ["a.b", "-bad.com", "bad-.com", "example.c0m", "http://x.com", "a..com
 def test_backend_accepts_idn_tlds_and_rejects_junk(mgr):
     mgr.set_mail_config(domains=VALID + INVALID)
     assert mgr.mail_config()["domains"] == VALID
+
+
+def test_backend_accepts_ir_domains_because_the_warning_is_advisory(mgr):
+    cfg = mgr.set_mail_config(domains=["example.com", "MAIL.CO.IR", "example.ir.co"])
+    assert cfg["domains"] == ["example.com", "mail.co.ir", "example.ir.co"]
+
+
+def test_backend_drops_a_bare_idn_tld_as_junk(mgr):
+    # "xn--mgba3a4f16a" alone is not a registrable domain; it is dropped like
+    # any other malformed entry.
+    before = mgr.mail_config()["domains"]
+    mgr.set_mail_config(domains=[*before, "xn--mgba3a4f16a"])
+    assert mgr.mail_config()["domains"] == before
 
 
 def test_dashboard_domain_pattern_matches_backend():

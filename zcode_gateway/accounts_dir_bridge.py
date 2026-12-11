@@ -15,6 +15,7 @@ from pathlib import Path
 from .accounts_dir import (
     save_account_snapshot,
     snapshot_filename,
+    usable_account_password,
     write_snapshot,
 )
 
@@ -41,7 +42,8 @@ def _write_snapshot(path: Path, fields: dict) -> None:
 
 
 def mint_and_register(accounts_dir: str | Path, email: str, zcode_jwt: str,
-                      device_mid: str = "", plan: str = ""):
+                      device_mid: str = "", plan: str = "", *,
+                      password: str | None = None, refresh_cookie: str = ""):
     """Write the snapshot and return the pool Account for upsert.
 
     Imports Account lazily so this module stays import-safe outside the gateway.
@@ -54,9 +56,12 @@ def mint_and_register(accounts_dir: str | Path, email: str, zcode_jwt: str,
     claims = _jwt_claims(zcode_jwt)
     account_id = claims.get("user_id") or claims.get("sub") or email
     expires_ms = int(claims.get("exp") or 0) * 1000
-    for value in (account_id, email, device_mid, plan, zcode_jwt):
+    for value in (account_id, email, device_mid, plan, zcode_jwt, refresh_cookie):
         if not isinstance(value, str) or "\r" in value or "\n" in value:
             raise ValueError("snapshot values must be single-line strings")
+    if password is not None and (not isinstance(password, str)
+                                 or any(ord(c) < 32 or ord(c) == 127 for c in password)):
+        raise ValueError("password must be a single-line string")
 
     saved: dict[str, str] = {}
 
@@ -72,6 +77,10 @@ def mint_and_register(accounts_dir: str | Path, email: str, zcode_jwt: str,
         "expires_at_ms": str(expires_ms),
         "email": email, "device_mid": device_mid, "plan": plan,
     }
+    if usable_account_password(password):
+        fields["password"] = password
+    if refresh_cookie:
+        fields["refresh_cookie"] = refresh_cookie
     if claims.get("exp"):
         fields["expires_at"] = str(claims["exp"])
     for name, value in (("client_id", claims.get("client_id")), ("issuer", claims.get("iss"))):

@@ -208,7 +208,7 @@ def test_new_generator_account_gets_its_quota_refreshed_immediately(tmp_path, mo
 
     zjwt = _fake_jwt("acct-new")
     monkeypatch.setitem(sys.modules, "plan_check", types.SimpleNamespace(
-        get_zcode_jwt=lambda chat_token, log=None: zjwt,
+        get_zcode_jwt=lambda chat_token, log=None, refresh_cookie='': zjwt,
         get_plan=lambda z: {"plans": ["zcode-v3-start-plan-1024"]}))
     monkeypatch.setattr(api_dash, "_referral_needs_finish", lambda z: False)
 
@@ -244,6 +244,26 @@ def test_genworker_start_plan_is_poolable_without_a_signup_starter(tmp_path):
 
     w.start_plan = True                        # billing preview claim landed
     assert w.check_new_account()["email"] == "s@x.me"
+
+
+def test_accounts_file_refresh_cookie_survives_every_reader(tmp_path):
+    """email:password:refresh_cookie:token — the chat session grant rides the
+    worker's accounts file without displacing the token field parsers key on."""
+    import base64
+
+    def b64(d):
+        return base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
+
+    token = f"{b64({'alg': 'ES256'})}.{b64({'user_id': 'u1', 'email': 's@x.me'})}.sig"
+    (tmp_path / "results").mkdir()
+    w = GenWorker("w1", ["x"], {"ZAI_OUTPUT_DIR": str(tmp_path)}, tmp_path)
+    (tmp_path / "results" / "accounts.txt").write_text(
+        f"s@x.me:pw:REFRESH_GRANT:{token}\n", encoding="utf-8")
+    w.start_plan = True
+    info = w.check_new_account()
+    assert info["password"] == "pw"
+    assert info["refresh_cookie"] == "REFRESH_GRANT"
+    assert info["chat_token"] == token
 
 
 def test_genworker_parses_the_start_plan_log_line(tmp_path):

@@ -51,6 +51,25 @@ snapshot; a spent grant answers 400/401 and is dropped, after which a 401 parks
 then kills the account for a fresh login/import. Accounts without a grant still
 recover only by loading a changed credential from their source.
 
+## chat.z.ai web session (consent step)
+
+The consent `POST chat.z.ai/api/oauth/authorize` authenticates with a chat web
+session, and since the 2026-12-07 session change it only accepts the new
+signed `token_v2` session (`aud=web`, `exp`, `jti`, `iss=user-service`). The
+legacy signup JWT answers `200 {"error":"unauthorized","message":"User not
+logged in"}` and `/auths/refresh` calls it `LEGACY_TOKEN_INVALID`.
+
+The web client mints a token_v2 session by POSTing
+`/api/v1/auths/finish_signup?session_mode=token_v2` with `x-webui-csrf: 1`; the
+response is `{code, data:{user, token, expires_in, session_mode}}` plus an
+HttpOnly `__Secure-owui_refresh` cookie (`Path=/api/v1/auths`) that `/auths…
+refresh` trades for a replacement token (also with `x-webui-csrf: 1`). The
+generator therefore finishes signup in token_v2 mode, keeps the refresh cookie
+as the `refresh_cookie` snapshot/accounts-file field, and refreshes before
+consenting when a stored token is legacy or near expiry. The session token
+expires after an hour; the cookie is the renewable credential.
+
+
 ## Credential encryption: correction to the audit prose
 
 The local client implements `enc:v1:<iv>.<tag>.<ciphertext>`, each part base64url.
@@ -114,3 +133,38 @@ Live quota and inference checks succeeded after the native system bootstrap was
 added. Flash rejected disabled thinking with code 1210. The adapter supports
 low/high/max and returns a clear 400 for unsupported off/none requests. Persistent
 model overload is returned as 529/code 1305 after bounded retries.
+
+## Optional GLM-5.4 reasoning policy
+
+`models.glm54_reasoning.enabled` (default `false`) normalizes reasoning for both
+client dialects and caps the requested effort at `max_effort` (`low`, `high`, or
+`max`; default `high`). It never raises a lower effort. Unspecified effort uses
+`models.default_effort` before capping. With the policy enabled, disabled-thinking
+signals map to enabled thinking and Low effort; this is gateway compatibility
+behavior, not support for turning off upstream GLM-5.4 thinking.
+
+`thinking_history` is `follow_client` by default; `clear` and `preserve` explicitly
+set `thinking.clear_thinking` to `true` and `false`, respectively, overriding a
+client value. OpenAI requests now carry an explicit boolean
+`thinking.clear_thinking` through conversion even without the policy. Historical
+thinking/tool blocks and signatures remain intact. The field is forwarded to the
+ZCode endpoint; its latency/cache effects are provider-dependent and have not
+been verified by these offline regressions.
+
+`models.glm54_reasoning.discuss_before_diverging` (default `false`) is independent
+of the effort/history policy. It appends the previewed guidance to the dynamic
+system block, preserving the three-block envelope and caller instructions. The
+same text is not appended twice when already present in that block. It supplies
+advice, not a hard execution or time limit, and does not require a question tool.
+
+These settings apply live per request after model resolution; Flash is unaffected.
+There is no automatic Leader/Coder model split or session timer.
+
+`models.glm54_reasoning.execution_pacing` (default `false`) independently appends
+the previewed **Execution Pace** guidance through the same system-block path.
+It can run with or without discussion guidance and effort controls. Both prompts
+are deduplicated against existing system/developer instructions. It encourages
+acting on sufficient evidence, reusing facts, changing unsuccessful approaches,
+and stopping at completion. It does not interrupt a long response, enforce a
+deadline/tool budget, or skip necessary validation. The settings response exposes
+the exact text as `execution_pacing_guidance` for the dashboard preview.

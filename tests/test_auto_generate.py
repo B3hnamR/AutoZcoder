@@ -94,15 +94,33 @@ def test_launch_exception_has_an_explicit_session_log(factory):
     assert 'private credential' not in json.dumps(status)
 
 
-def test_finish_signup_failure_pauses_instead_of_creating_replacements(factory):
+def test_finish_signup_failure_creates_replacement_and_can_reach_goal(factory):
     controller, handles=factory()
-    controller.start(settings(target=5,concurrency=1))
+    controller.start(settings(target=1,concurrency=1))
     wait_for(lambda:len(handles)==1)
     handles[0].finish(category='finish_signup_failed')
-    wait_for(lambda:controller.status()['status']=='paused')
-    assert len(handles)==1
-    assert controller.status()['reason']=='finish_signup_failed'
-    assert any('provider rejected final signup' in event['message'] for event in controller.status()['events'])
+    wait_for(lambda:len(handles)==2)
+    status=controller.status()
+    assert status['status']=='running'
+    assert status['failed']==1
+    assert status['categories']=={'finish_signup_failed':1}
+    assert any('did not return a usable account token' in event['message'] for event in status['events'])
+    handles[1].finish(True, 'replacement-account')
+    wait_for(lambda:controller.status()['status']=='completed')
+    assert controller.status()['qualified']==1
+
+
+def test_repeated_finish_signup_failures_obey_failure_limit(factory):
+    controller, handles=factory()
+    controller.start(settings(target=1,concurrency=1,failure_limit=2))
+    wait_for(lambda:len(handles)==1)
+    handles[0].finish(category='finish_signup_failed')
+    wait_for(lambda:len(handles)==2)
+    handles[1].finish(category='finish_signup_failed')
+    wait_for(lambda:controller.status()['status']=='failed')
+    assert controller.status()['reason']=='failure_limit'
+    assert controller.status()['failed']==2
+    assert len(handles)==2
 
 
 @pytest.mark.parametrize("field", list(module._BOUNDS))

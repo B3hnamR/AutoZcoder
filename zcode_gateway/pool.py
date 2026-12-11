@@ -725,7 +725,7 @@ class PoolManager:
             account.model_cap_info.pop(model, None)
             self._schedule_caps_save()
 
-    async def unavailable_reason(self, model: str) -> dict | None:
+    async def unavailable_reason(self, model: str, *, only_id: str | None = None) -> dict | None:
         """Why can this model not be served right now?
 
         Returns {status, code, message, release_at, release_in_s} for the most
@@ -735,14 +735,27 @@ class PoolManager:
         a generic 503 reads as "broken".
         """
         async with self._lock:
-            accounts = list(self._accounts.values())
+            accounts = [a for a in self._accounts.values() if not only_id or a.id == only_id]
+            if not accounts:
+                return None
 
-            # 1) every account is cooling: transient, retry in seconds
-            #    (checked BEFORE per-model caps: a saturated-but-parked pool
-            #    used to be reported as a 10-minute cap with release_in_s=599
-            #    — the wrong cause and a 10-minute client backoff)
-            if accounts and all(a.state is AccountState.COOLING for a in accounts):
-                wait = max(a.cooldown_until - time.time() for a in accounts)
+            now = time.time()
+            ready = [a for a in accounts if a.is_ready(now)]
+            eligible = [a for a in ready if a.model_eligible(model, now)
+                        and not a.is_model_capped(model, now)]
+            if eligible:
+                if all(a.in_flight >= self.cfg.max_in_flight_per_account for a in eligible):
+                    return {
+                        "status": 503,
+                        "code": "ACCOUNT_BUSY",
+                        "message": "all eligible accounts are at max in-flight capacity",
+                        "release_at": None,
+                        "release_in_s": 1,
+                    }
+                return None  # a slot opened since acquire() returned
+
+            if all(a.state is AccountState.COOLING and a.cooldown_until > now for a in accounts):
+                wait = max(a.cooldown_until - now for a in accounts)
                 reason = next((a.last_error for a in accounts if a.last_error), "")
                 return {
                     "status": 503,
@@ -753,9 +766,8 @@ class PoolManager:
                     "release_in_s": int(max(wait, 0)),
                 }
 
-            # 2) the model is parked (daily cap / no entitlement)
-            for account in accounts:
-                if not account.is_model_capped(model):
+            for account in ready:
+                if not account.is_model_capped(model, now):
                     continue
                 info = account.model_cap_info.get(model, {})
                 code = info.get("code", "MODEL_PARKED")
@@ -765,14 +777,10 @@ class PoolManager:
                     "code": code,
                     "message": info.get("message", ""),
                     "release_at": info.get("release_at"),
-                    "release_in_s": int(max(until - time.time(), 0)),
+                    "release_in_s": int(max(until - now, 0)),
                 }
 
-            if not accounts:
-                return None
-
-            # 3) nothing usable at all
-            if all(not a.is_ready() for a in accounts):
+            if not ready:
                 return {
                     "status": 503,
                     "code": "NO_USABLE_ACCOUNTS",
@@ -781,18 +789,13 @@ class PoolManager:
                     "release_in_s": None,
                 }
 
-            # 4) everyone eligible is at the in-flight cap right now
-            ready = [a for a in accounts if a.is_ready() and a.access_token]
-            if ready and all(a.in_flight >= self.cfg.max_in_flight_per_account
-                             for a in ready):
-                return {
-                    "status": 503,
-                    "code": "ACCOUNT_BUSY",
-                    "message": "all accounts are at max in-flight capacity",
-                    "release_at": None,
-                    "release_in_s": 1,
-                }
-        return None
+            return {
+                "status": 503,
+                "code": "MODEL_INELIGIBLE",
+                "message": "no usable account has an available quota bucket for this model",
+                "release_at": None,
+                "release_in_s": None,
+            }
 
     async def parked_reason(self, model: str) -> dict | None:
         """Parked-model-only view of `unavailable_reason` (kept for callers that
@@ -823,6 +826,7 @@ class PoolManager:
             account.error_count = 0
             account.last_error = ""
             account.auth_strikes = 0
+            account.quota_strikes = 0
             if account.state is AccountState.COOLING:
                 account.state = AccountState.READY
 

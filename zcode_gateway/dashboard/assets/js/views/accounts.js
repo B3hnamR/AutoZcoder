@@ -6,7 +6,7 @@ import { toast, confirmDialog } from "../core/toast.js";
 import { card, table, toolbar, searchBox, button, stateBadge, badge, metric } from "../core/ui.js";
 import { num, duration, dateTime, relative, parseTime } from "../core/format.js";
 import { can, gate } from "../core/caps.js";
-import { importJwt, copyAccountForSharing, copyAllAccountsForSharing } from "./accounts-jwt.js";
+import { importJwt, copyAccountForSharing, copyAllAccountsForSharing, copyAccountPassword } from "./accounts-jwt.js";
 import { aggregateModelQuotas } from "./model-quota.js";
 
 let query = "";
@@ -145,10 +145,9 @@ async function claimStart(id, mode) {
 
 async function purgeDrained(reload) {
   const ok = await confirmDialog({
-    title: "Purge drained accounts?",
-    body: "Removes dead accounts and accounts with 0 tokens left on ALL models, and DELETES their "
-        + "snapshot file from the accounts folder.\n\n"
-        + "Accounts whose quota resets later today are kept.",
+    title: "Purge unusable accounts?",
+    body: "Removes dead accounts, accounts with a confirmed suspension, and accounts with "
+        + "zero tokens across all models and no pending refill. This also deletes their snapshot files.",
     okLabel: "Purge",
     danger: true,
   });
@@ -407,6 +406,8 @@ function render(root, accounts, pool, reload, signal, actions, campaign = {}, mo
       errorCell(a),
       el("div", { class: "account-actions" }, [
         button({ icon: "copy", title: "Copy account for sharing", onClick: () => copyAccountForSharing(a.id) }),
+        button({ icon: "key", title: a.has_password ? "Copy account password" : "No saved password for this account",
+          disabled: !a.has_password, onClick: () => copyAccountPassword(a.id) }),
         button({ icon: "refresh", title: "Reload token", onClick: () => accountAction("refresh", a.id, reload) }),
         button({ icon: "chart", title: "Check quotas", onClick: () => accountAction("balance", a.id, reload) }),
         button({ icon: "bolt", title: claimTitle("proxy"), disabled: !campaignOpen,

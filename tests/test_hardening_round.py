@@ -9,14 +9,18 @@ from __future__ import annotations
 import asyncio
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import yaml
 
+from zcode_gateway import upstream
 from zcode_gateway.breaker import EdgeBlockBreaker
+from zcode_gateway.paths import default_config_yaml
 from zcode_gateway.registry import Registry, MODEL_CAPS, model_caps
 from zcode_gateway.upstream import (
     client_not_supported, merge_anthropic_beta, parse_upstream_error, suspended_account,
-    SUSPENDED_PARK_S, UpstreamClient,
+    UpstreamClient,
 )
 from zcode_gateway.config import UpstreamConfig, PacingConfig
 from zcode_gateway.zcode_protocol import build_body
@@ -44,9 +48,19 @@ def test_suspension_is_told_apart_from_a_request_block():
     suspended = ("Your account has been suspended for misusing the Start Plan, "
                  "such as proxying it to non-ZCode clients. Please contact support.")
     assert suspended_account(suspended)
+    assert suspended_account("Your Start Plan has been disabled for misuse, such as proxying it to non-ZCode clients.")
+    assert not suspended_account("An individual model is suspended on the Start Plan.")
+    assert not suspended_account("If your account has been suspended, contact Start Plan support.")
     assert not suspended_account("request has been blocked due to unusual activity.")
     assert not suspended_account(None)
-    assert SUSPENDED_PARK_S >= 3600
+
+
+def test_read_timeout_defaults_and_explicit_override():
+    example = Path(__file__).resolve().parents[1] / "config.example.yaml"
+    assert UpstreamConfig().timeout_read == 120
+    assert yaml.safe_load(default_config_yaml())["upstream"]["timeout_read"] == 120
+    assert yaml.safe_load(example.read_text(encoding="utf-8"))["upstream"]["timeout_read"] == 120
+    assert UpstreamConfig(timeout_read=600).timeout_read == 600
 
 
 def test_html_405_has_a_clear_message_without_inventing_a_rejection_reason():
@@ -201,6 +215,27 @@ async def test_pacing_gate_enforces_gap():
         await client._pace()          # second call must wait the full gap
         elapsed = time.monotonic() - t0
         assert elapsed >= 0.19        # ~200ms gap (tolerance for timer slop)
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_pacing_reserves_distinct_slots_and_waits_outside_lock(monkeypatch):
+    monkeypatch.setattr(UpstreamClient, '_pace_lock', asyncio.Lock())
+    monkeypatch.setattr(UpstreamClient, '_last_send_slot', float('-inf'))
+    monkeypatch.setattr(upstream, 'time', SimpleNamespace(monotonic=lambda: 10.0))
+    waits = []
+
+    async def wait(delay):
+        assert not UpstreamClient._pace_lock.locked()
+        waits.append(delay)
+
+    monkeypatch.setattr(upstream, 'asyncio', SimpleNamespace(sleep=wait))
+    pacing = PacingConfig(enabled=True, min_gap_ms=250, max_gap_ms=250)
+    client = UpstreamClient(UpstreamConfig(), pacing=pacing)
+    try:
+        await asyncio.gather(*(client._pace() for _ in range(4)))
+        assert waits == [0.25, 0.5, 0.75]
     finally:
         await client.aclose()
 

@@ -20,6 +20,7 @@ def dashboard():
         errors, unexpected, calls = [], [], []
         overrides = {}
         defaults = {
+            "/admin/dash/activity": {"activity": {}, "attention": []},
             "/admin/accounts": {"accounts": []},
             "/admin/accounts/campaign_window": {"active": False, "gate": False},
             "/admin/pool/state": {},
@@ -28,6 +29,10 @@ def dashboard():
             "/admin/dash/relays": {"relays": [], "settings": {}},
             "/admin/dash/generator/proxies": {"stats": {}, "lines": []},
             "/admin/dash/generator/mail": {},
+            "/admin/dash/generator/mail/deploy-progress": {"running": False, "seq": 0, "lines": [], "steps": {}},
+            "/admin/dash/generator/mail/preflight": {"ok": True, "checks": [], "accounts": []},
+            "/admin/dash/generator/mail/delivery": {"ok": True},
+            "/admin/dash/generator/mail/deploy-cancel": {"ok": True},
             "/admin/dash/generator/status": {"options": {}, "workers": [], "claims": []},
             "/admin/dash/generator/auto": {"config": {}, "status": {"state": "idle"}},
             "/admin/dash/generator/options": {"ok": True},
@@ -114,24 +119,371 @@ def test_every_dashboard_view_module_parses(dashboard):
         ".then(() => name)))", names) == names
 
 
-def test_config_doctor_mounts_checks(dashboard):
-    page, *_ = dashboard
-    mount(page, "doctor")
-    page.wait_for_selector(".doctor-grid .card")
-    assert "Everything ready" in page.inner_text(".doctor-summary")
+
+@pytest.fixture
+def glm54_settings(dashboard):
+    _, _, defaults, _ = dashboard
+    settings = {
+        "values": {},
+        "effective": {"models": {"default_effort": "high", "glm54_reasoning": {
+            "enabled": False, "max_effort": "high", "thinking_history": "follow_client",
+            "discuss_before_diverging": False,
+            "execution_pacing": False,
+        }}},
+        "choices": {
+            "models.default_effort": [{"value": "high", "label": "High"}],
+            "models.glm54_reasoning.max_effort": [
+                {"value": value, "label": value.title()} for value in ("low", "high", "max")
+            ],
+            "models.glm54_reasoning.thinking_history": [
+                {"value": "follow_client", "label": "Follow client"},
+                {"value": "clear", "label": "Clear"},
+                {"value": "preserve", "label": "Preserve"},
+            ],
+        },
+        "reasoning_guidance": "Discuss the proposed change first.\n"
+                              "<script>window.guidanceInjected = true</script>\n"
+                              + "Exact complete provider guidance & client context. " * 80
+                              + "\nEnd of guidance.\n",
+        "execution_pacing_guidance": "# Execution Pace\n<script>window.pacingInjected = true</script>\n"
+                                     + "Act on sufficient evidence & preserve correctness. " * 80,
+    }
+    defaults["/admin/dash/settings"] = settings
+    return settings
 
 
-def test_overview_poll_does_not_rerun_doctor_checks(dashboard):
-    """Doctor checks spawn processes; the 10s poll must reuse the last result."""
+@pytest.mark.parametrize('width', [375, 1280])
+@pytest.mark.parametrize('clipboard', ['secure', 'fallback', 'failed', 'api_error'])
+def test_accounts_copy_saved_password_only_on_click(dashboard, width, clipboard):
+    page, overrides, defaults, calls = dashboard
+    page.set_viewport_size({'width': width, 'height': 844})
+    defaults['/admin/accounts'] = {'accounts': [
+        {'id': 'saved account', 'email': 'saved@example.test', 'state': 'ready', 'has_password': True},
+        {'id': 'missing', 'email': 'missing@example.test', 'state': 'ready', 'has_password': False},
+    ]}
+    path = '/admin/accounts/saved%20account/password'
+    secret = 'dummy-copy-password-42'
+    defaults[path] = {'password': secret}
+    if clipboard == 'api_error':
+        overrides[path] = lambda route: route.fulfill(status=404, json={'detail': secret})
+    if clipboard == 'secure':
+        page.evaluate("""() => {
+            Object.defineProperty(window, 'isSecureContext', {value: true});
+            Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => { window.copiedPassword = text; }}});
+        }""")
+    else:
+        page.evaluate("""failed => {
+            document.execCommand = command => {
+                if (failed) return false;
+                window.copiedPassword = document.activeElement.value;
+                return command === 'copy';
+            };
+        }""", clipboard == 'failed')
+    mount(page, 'accounts')
+    assert page.get_by_role('button', name='No saved password for this account', exact=True).is_disabled()
+    assert not any(c[1].endswith('/password') for c in calls)
+    page.get_by_role('button', name='Copy account password', exact=True).click()
+    if clipboard == 'api_error':
+        page.get_by_text('Could not copy password. A saved password and access from the gateway computer are required.', exact=True).wait_for()
+    elif clipboard == 'failed':
+        page.get_by_text('Clipboard unavailable; password was not copied.', exact=True).wait_for()
+    else:
+        page.get_by_text('Password copied.', exact=True).wait_for()
+        assert page.evaluate('window.copiedPassword') == secret
+    assert [c[:2] for c in calls if c[1].endswith('/password')] == [('GET', path)]
+    assert secret not in page.locator('body').inner_text()
+    assert page.locator('textarea').count() == 0
+    assert page.evaluate("Object.values(localStorage).every(value => !value.includes('dummy-copy-password-42'))")
+    assert page.evaluate("Object.values(sessionStorage).every(value => !value.includes('dummy-copy-password-42'))")
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+def test_settings_glm54_controls_save_and_keep_discussion_independent(dashboard, glm54_settings, width):
+    page, overrides, _, calls = dashboard
+    page.set_viewport_size({"width": width, "height": 844})
+    path = "/admin/dash/settings"
+
+    def settings_response(route):
+        if route.request.method == "PUT":
+            values = route.request.post_data_json["values"]
+            glm54_settings["values"].update({
+                key: value == "true" if value in ("true", "false") else value
+                for key, value in values.items()
+            })
+            route.fulfill(json={"changed": list(values), "restart_required": False})
+        else:
+            route.fulfill(json=glm54_settings)
+
+    overrides[path] = settings_response
+    mount(page, "settings")
+    section = page.locator("#set-glm54-reasoning")
+    enabled = section.get_by_role("checkbox", name="Enable reasoning controls", exact=True)
+    effort = section.get_by_role("combobox", name="Maximum reasoning effort", exact=True)
+    history = section.get_by_role("combobox", name="Thinking history", exact=True)
+    discuss = section.get_by_role("checkbox", name="Discuss before diverging", exact=True)
+    save = page.get_by_role("button", name="Save changes", exact=True)
+    assert not enabled.is_checked()
+    assert effort.input_value() == "high" and effort.is_disabled()
+    assert history.input_value() == "follow_client" and history.is_disabled()
+    assert not discuss.is_checked() and discuss.is_enabled()
+    assert effort.locator("option").all_text_contents() == ["Low", "High", "Max"]
+    assert history.locator("option").all_text_contents() == ["Follow client", "Clear", "Preserve"]
+    assert save.is_disabled()
+    assert "without a restart" in section.inner_text()
+    assert "without raising lower effort" in section.inner_text()
+    assert "Client Disabled maps to Low" in section.inner_text()
+
+    # Guidance can be enabled and saved while the effort/history policy stays off.
+    discuss.locator("..").click()
+    save.click()
+    page.get_by_text("Saved 1 setting(s). Applied immediately.", exact=True).wait_for()
+    page.get_by_text("No changes", exact=True).wait_for()
+    assert [c[2] for c in calls if c[:2] == ("PUT", path)] == [
+        {"values": {"models.glm54_reasoning.discuss_before_diverging": "true"}}
+    ]
+    assert discuss.is_checked() and discuss.is_enabled()
+    assert effort.is_disabled() and history.is_disabled()
+
+    enabled.locator("..").click()
+    assert effort.is_enabled() and history.is_enabled()
+    effort.select_option("low")
+    history.select_option("clear")
+    save.click()
+    page.get_by_text("Saved 3 setting(s). Applied immediately.", exact=True).wait_for()
+    page.get_by_text("No changes", exact=True).wait_for()
+    assert [c[2] for c in calls if c[:2] == ("PUT", path)][-1] == {"values": {
+        "models.glm54_reasoning.enabled": "true",
+        "models.glm54_reasoning.max_effort": "low",
+        "models.glm54_reasoning.thinking_history": "clear",
+    }}
+    assert enabled.is_checked() and discuss.is_checked()
+    assert effort.input_value() == "low" and effort.is_enabled()
+    assert history.input_value() == "clear" and history.is_enabled()
+
+    effort.select_option("max")
+    history.select_option("preserve")
+    enabled.locator("..").click()
+    assert effort.is_disabled() and history.is_disabled() and discuss.is_enabled()
+    save.click()
+    page.get_by_text("No changes", exact=True).wait_for()
+    assert [c[2] for c in calls if c[:2] == ("PUT", path)][-1] == {"values": {
+        "models.glm54_reasoning.enabled": "false",
+        "models.glm54_reasoning.max_effort": "max",
+        "models.glm54_reasoning.thinking_history": "preserve",
+    }}
+    assert not enabled.is_checked() and discuss.is_checked()
+    assert effort.input_value() == "max" and effort.is_disabled()
+    assert history.input_value() == "preserve" and history.is_disabled()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+@pytest.mark.parametrize('key,selector,label', [
+    ('reasoning_guidance', '[data-reasoning-guidance]', 'Preview discussion guidance prompt'),
+    ('execution_pacing_guidance', '[data-execution-pacing-guidance]', 'Preview execution pacing prompt'),
+])
+def test_settings_glm54_preview_is_complete_safe_and_available_with_controls_off(dashboard, glm54_settings, width, key, selector, label):
     page, _, _, calls = dashboard
-    mount(page, "overview")
-    doctor = lambda: [call for call in calls if call[1] == "/admin/dash/doctor"]  # noqa: E731
-    assert len(doctor()) == 1
-    page.evaluate("() => window.view.refresh()")
-    assert len(doctor()) == 1
-    page.get_by_role("button", name="Run health check", exact=True).click()
-    page.wait_for_timeout(500)
-    assert len(doctor()) == 2
+    page.set_viewport_size({"width": width, "height": 844})
+    mount(page, "settings")
+    section = page.locator("#set-glm54-reasoning")
+    preview = section.locator(selector)
+    assert not preview.is_visible()
+    section.get_by_text(label, exact=True).click()
+    assert preview.is_visible()
+    assert preview.text_content() == glm54_settings[key]
+    assert preview.locator("*").count() == 0
+    assert page.evaluate("window.guidanceInjected === undefined")
+    assert page.evaluate("window.pacingInjected === undefined")
+    assert preview.evaluate("node => node.scrollWidth <= node.clientWidth")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert page.get_by_role("button", name="Save changes", exact=True).is_disabled()
+    assert all(method == "GET" for method, *_ in calls)
+
+
+@pytest.mark.parametrize('width', [375, 1280])
+def test_execution_pacing_saves_without_other_switches(dashboard, glm54_settings, width):
+    page, overrides, _, calls = dashboard
+    page.set_viewport_size({'width': width, 'height': 844})
+    path = '/admin/dash/settings'
+
+    def respond(route):
+        if route.request.method == 'PUT':
+            values = route.request.post_data_json['values']
+            glm54_settings['values'].update({key: value == 'true' for key, value in values.items()})
+            route.fulfill(json={'changed': list(values), 'restart_required': False})
+        else:
+            route.fulfill(json=glm54_settings)
+
+    overrides[path] = respond
+    mount(page, 'settings')
+    section = page.locator('#set-glm54-reasoning')
+    pacing = section.get_by_role('checkbox', name='Execution pacing', exact=True)
+    assert not pacing.is_checked() and pacing.is_enabled()
+    assert 'no hard timer' in section.inner_text()
+    for enabled in (True, False):
+        pacing.locator('..').click()
+        page.get_by_role('button', name='Save changes', exact=True).click()
+        page.get_by_text('No changes', exact=True).wait_for()
+        assert pacing.is_checked() is enabled
+        assert [c[2] for c in calls if c[:2] == ('PUT', path)][-1] == {'values': {
+            'models.glm54_reasoning.execution_pacing': str(enabled).lower()}}
+        assert not section.get_by_role('checkbox', name='Enable reasoning controls', exact=True).is_checked()
+        assert not section.get_by_role('checkbox', name='Discuss before diverging', exact=True).is_checked()
+        assert section.get_by_role('combobox', name='Maximum reasoning effort', exact=True).is_disabled()
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+
+@pytest.mark.parametrize('width', [375, 1280])
+def test_guide_bounded_review_prompt_is_searchable(dashboard, width):
+    page, _, _, _ = dashboard
+    page.set_viewport_size({'width': width, 'height': 844})
+    mount(page, 'guide')
+    page.get_by_role('searchbox', name='Search the Guide').fill('bounded')
+    entry = page.locator('.guide-entry').filter(has=page.get_by_text('Bound a large project review', exact=True))
+    assert entry.is_visible()
+    assert 'do not invent findings to reach five' in entry.inner_text()
+    assert entry.locator('button.copyable').is_visible()
+    assert 'gateway does not enforce' in entry.inner_text()
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+
+def test_settings_glm54_failed_save_retains_edits_and_dependency_gates(dashboard, glm54_settings):
+    page, overrides, _, calls = dashboard
+    glm54_settings.pop("reasoning_guidance")
+    glm54_settings.pop("execution_pacing_guidance")
+    mount(page, "settings")
+    section = page.locator("#set-glm54-reasoning")
+    assert section.locator("details").count() == 0
+    enabled = section.get_by_role("checkbox", name="Enable reasoning controls", exact=True)
+    effort = section.get_by_role("combobox", name="Maximum reasoning effort", exact=True)
+    history = section.get_by_role("combobox", name="Thinking history", exact=True)
+    discuss = section.get_by_role("checkbox", name="Discuss before diverging", exact=True)
+    enabled.locator("..").click()
+    effort.select_option("low")
+    enabled.locator("..").click()
+    discuss.locator("..").click()
+    overrides["/admin/dash/settings"] = lambda route: route.fulfill(status=503, json={"detail": "offline"})
+    page.get_by_role("button", name="Save changes", exact=True).click()
+    page.get_by_role("alert").get_by_text("Could not save your changes. offline", exact=True).wait_for()
+    assert effort.input_value() == "low" and effort.is_disabled()
+    assert history.is_disabled()
+    assert discuss.is_checked() and discuss.is_enabled()
+    assert enabled.is_enabled()
+    assert page.get_by_role("button", name="Save changes", exact=True).is_enabled()
+    enabled.locator("..").click()
+    assert effort.is_enabled() and history.is_enabled()
+    assert len([c for c in calls if c[:2] == ("PUT", "/admin/dash/settings")]) == 1
+
+
+def test_shell_activity_survives_navigation_and_clears_after_completion(dashboard):
+    page, _, defaults, _ = dashboard
+    path = "/admin/dash/activity"
+    defaults[path] = {"activity": {"inbox": "running"}, "attention": ["routing"]}
+    page.set_viewport_size({"width": 375, "height": 844})
+    page.evaluate("""async () => {
+      document.querySelector('#root').insertAdjacentHTML('beforebegin',
+        '<section id="dashboard-activity" class="dashboard-activity" hidden></section>' +
+        '<details id="dashboard-attention" class="dashboard-attention" hidden><summary></summary><ul></ul></details>');
+      window.activity = await import('/assets/js/core/activity.js');
+      activity.start();
+    }""")
+    bar = page.locator("#dashboard-activity")
+    bar.get_by_text("In progress").wait_for()
+    assert page.get_by_role("link", name="Review routing").get_attribute("href") == "#/generator/mail"
+    page.evaluate("location.hash = '#/doctor'; document.querySelector('#root').textContent = 'Doctor'")
+    assert bar.get_by_text("Inbox test").is_visible()
+    defaults[path] = {"activity": {"inbox": "done"}, "attention": []}
+    bar.get_by_text("Completed").wait_for(timeout=7000)
+    assert not page.locator("#dashboard-attention").is_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.evaluate("activity.stop()")
+    assert not bar.is_visible()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+def test_doctor_copies_only_previewed_diagnostics(dashboard, width):
+    page, _, defaults, _ = dashboard
+    page.set_viewport_size({"width": width, "height": 844})
+    defaults["/admin/dash/setup/status"] = {"state": "done", "lines": ["private-installer-output"]}
+    defaults["/admin/dash/doctor"] = {
+        "version": "3.0.1", "startup": "error", "recent_errors": ["inbox", "private-error"],
+        "repairable": False, "sections": [{"title": "App runtime", "items": [
+            {"label": "Gateway", "status": "ready", "detail": "private-account-data"},
+            {"label": "Microsoft Edge WebView2 Runtime", "status": "error", "detail": "private-token"},
+            {"label": "private-label", "status": "ready"},
+        ]}],
+    }
+    page.evaluate("""() => {
+      Object.defineProperty(window, 'isSecureContext', {value: true});
+      Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => { window.copiedReport = text; }}});
+    }""")
+    mount(page, "doctor")
+    assert not page.get_by_text("Gateway", exact=True).is_visible()
+    page.get_by_text("Preview diagnostics", exact=True).click()
+    report = page.locator(".doctor-diagnostics-preview")
+    preview = report.inner_text()
+    assert "App version: 3.0.1" in preview
+    assert "Desktop startup: Needs repair" in preview
+    assert "Inbox verification failed." in preview
+    assert "private-" not in preview
+    copy = page.locator(".doctor-diagnostics-footer").get_by_role("button", name="Copy diagnostics")
+    report_box, copy_box = report.bounding_box(), copy.bounding_box()
+    assert copy_box["y"] > report_box["y"] + report_box["height"]
+    copy.click()
+    page.get_by_text("Diagnostics copied.", exact=True).wait_for()
+    assert page.evaluate("copiedReport") == preview
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+def test_doctor_explains_missing_dependencies_and_rechecks_after_repair(dashboard, width):
+    page, overrides, defaults, calls = dashboard
+    page.set_viewport_size({"width": width, "height": 844})
+    status = "/admin/dash/setup/status"
+    install = "/admin/dash/setup/install"
+    report_path = "/admin/dash/doctor"
+    report = {"version": "3.0.1", "repairable": True, "sections": [
+        {"title": "App runtime", "items": [{"label": "WebView2", "status": "error",
+                                            "detail": "Could not start.", "action": "webview"}]},
+        {"title": "Generator runtime", "items": [{"label": "Python", "status": "missing",
+                                                  "detail": "No compatible interpreter."}]},
+    ]}
+    defaults.update({status: {"state": "idle"}, report_path: report})
+
+    def start(route):
+        defaults[status] = {"state": "done", "lines": ["Python installed"]}
+        report["repairable"] = False
+        report["sections"][1]["items"][0].update(status="ready", detail="Interpreter detected.")
+        route.fulfill(json={"started": True})
+
+    overrides[install] = start
+    mount(page, "doctor")
+    page.get_by_role("heading", name="2 checks need attention").wait_for()
+    assert page.get_by_role("link", name="Get WebView2 from Microsoft").is_visible()
+    assert not any(method == "POST" for method, *_ in calls)
+    page.get_by_role("button", name="Install or repair generator tools").click()
+    page.get_by_role("heading", name="1 check needs attention").wait_for()
+    assert not page.get_by_role("button", name="Install or repair generator tools").is_visible()
+    assert page.get_by_text("Installation output", exact=True).is_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_doctor_retries_install_status_after_temporary_failure(dashboard):
+    page, overrides, defaults, _ = dashboard
+    page.clock.install()
+    status_path = "/admin/dash/setup/status"
+    defaults[status_path] = {"state": "installing"}
+    defaults["/admin/dash/doctor"] = {"version": "3.0.1", "sections": [], "repairable": False}
+    mount(page, "doctor")
+    page.get_by_role("heading", name="Installing generator tools…").wait_for()
+    overrides[status_path] = lambda route: route.fulfill(status=503)
+    page.clock.run_for(1800)
+    page.get_by_role("heading", name="Waiting for installation status").wait_for()
+    del overrides[status_path]
+    defaults[status_path] = {"state": "done", "lines": ["Installation complete"]}
+    page.clock.run_for(1800)
+    page.get_by_role("heading", name="Required checks passed").wait_for()
 
 
 def test_dashboard_sidebar_opens_separate_generator_and_route_pages(dashboard):
@@ -173,12 +525,14 @@ def test_dashboard_sidebar_opens_separate_generator_and_route_pages(dashboard):
         "custom_ai_url": "https://other.invalid/v1", "custom_ai_model": "",
     }) in calls
     page.set_viewport_size({"width": 375, "height": 812})
+    page.locator('#nav a[href="#/generator/mail"]').evaluate("link => link.focus()")
+    assert not page.evaluate("document.activeElement.closest('.sidebar') !== null")
     page.locator("#nav-toggle").click()
     nav.get_by_role("link", name="Email setup", exact=True).click()
     page.get_by_text("Connect a Cloudflare domain", exact=False).wait_for()
     assert title.inner_text() == "Email setup"
     assert page.locator("#nav-toggle").get_attribute("aria-expanded") == "false"
-    assert nav.get_by_role("link", name="Email setup", exact=True).get_attribute("aria-current") == "page"
+    assert nav.locator('a[href="#/generator/mail"]').get_attribute("aria-current") == "page"
     page.goto("http://dashboard.test/shell#/generator")
     page.get_by_role("button", name="Start manual signup", exact=True).wait_for()
     assert page.get_by_label("Endpoint URL", exact=True).count() == 0
@@ -307,6 +661,47 @@ def test_ip_picker_refreshes_without_saving_a_fallback_or_clearing_the_last_sour
 
 
 
+def test_manual_signup_blocks_second_click_while_starting(dashboard):
+    page, overrides, defaults, calls = dashboard
+    held = []
+    mail = "/admin/dash/generator/mail"
+    start = "/admin/dash/generator/start"
+    overrides[mail] = lambda route: held.append(route)
+    defaults["/admin/dash/setup/check"] = {"all_ok": True}
+    defaults[start] = {"started": ["worker"]}
+    mount(page, "generator")
+    button = page.get_by_role("button", name="Start manual signup", exact=True)
+    with page.expect_request("**" + mail):
+        button.click()
+    assert button.is_disabled()
+    button.dispatch_event("click")
+    held.pop().fulfill(json={"ready": True})
+    page.get_by_text("Started 1 worker", exact=True).wait_for()
+    assert button.is_enabled()
+    assert sum(path == mail for _, path, _ in calls) == 1
+    assert sum(path == start for _, path, _ in calls) == 1
+
+
+@pytest.mark.parametrize("state", ["failed", "killed"])
+def test_auto_generate_can_clear_unsuccessful_workers(dashboard, state):
+    page, _, defaults, _ = dashboard
+    defaults["/admin/dash/generator/auto"]["workers"] = [{"name": "worker-1", "state": state}]
+    mount(page, "auto-generate")
+    assert page.get_by_role("button", name="Clear finished", exact=True).is_enabled()
+
+
+def test_generator_sends_missing_dependencies_to_doctor(dashboard):
+    page, _, defaults, calls = dashboard
+    defaults["/admin/dash/generator/mail"] = {"ready": True}
+    defaults["/admin/dash/setup/check"] = {"all_ok": False}
+    mount(page, "generator")
+    assert not page.get_by_role("button", name="Environment setup").count()
+    page.get_by_role("button", name="Start manual signup", exact=True).click()
+    page.wait_for_function("location.hash === '#/doctor'")
+    assert not page.get_by_role("dialog").count()
+    assert not any(path in ("/admin/dash/generator/start", "/admin/dash/setup/install") for _, path, _ in calls)
+
+
 def test_generator_start_points_to_email_setup_before_launch(dashboard):
     page, _, _, calls = dashboard
     mount(page, "generator")
@@ -394,11 +789,12 @@ def test_mail_status_failure_keeps_form_and_secrets_through_recovery(dashboard):
         page.locator("#" + field).fill(value)
     page.evaluate("window.originalToken = document.querySelector('#mail-cf-token')")
     page.evaluate("view.refresh()")
-    assert page.get_by_role("alert").is_visible()
+    status_error = page.get_by_text("Email status unavailable:", exact=False)
+    assert status_error.is_visible()
     defaults[path] = {"inbox_url": "https://server.example/inbox", "cf_token_set": True}
     del overrides[path]
     page.evaluate("view.refresh()")
-    assert not page.get_by_role("alert").is_visible()
+    assert not status_error.is_visible()
     assert page.evaluate("originalToken === document.querySelector('#mail-cf-token')")
     for field, value in values.items():
         assert page.locator("#" + field).input_value() == value
@@ -430,6 +826,7 @@ def test_mail_remove_failure_and_success_do_not_clear_new_token(dashboard):
     page, overrides, defaults, _ = dashboard
     defaults["/admin/dash/generator/mail"] = {"cf_token_set": True}
     mount(page, "generator/mail")
+    page.locator(".mail-credentials > summary").click()
     page.get_by_text("Advanced / manual recovery", exact=True).click()
     page.locator("#mail-cf-token").fill("new-unsaved-token")
     path = "/admin/dash/generator/mail/cf-credentials"
@@ -743,3 +1140,154 @@ def test_relay_card_offers_connected_vpn_exits_as_relays(dashboard):
     state["vpn_exits"] = []
     page.evaluate("window.card.refresh()")
     assert page.get_by_text("No connected VPN exits", exact=False).is_visible()
+
+
+@pytest.mark.parametrize("typed,domains", [
+    ("example.ir", ["example.ir"]),
+    ("good.example, MAIL.CO.IR", ["good.example", "mail.co.ir"]),
+])
+def test_mail_setup_warns_while_typing_but_allows_saving_ir_domains(dashboard, typed, domains):
+    page, overrides, defaults, calls = dashboard
+    mount(page, "generator/mail")
+    before = list(calls)
+    field = page.get_by_role("textbox", name="Add signup domains", exact=True)
+    field.fill(typed)
+    warning = page.get_by_text("Z.ai doesn't allow registrations with .ir domains", exact=False)
+    warning.wait_for()
+    assert calls == before
+    assert field.input_value() == typed
+    assert field.get_attribute("aria-invalid") is None
+
+    def deploy(route):
+        defaults["/admin/dash/generator/mail"] = {"domains": domains}
+        route.fulfill(json={"ok": True, "ready": True})
+
+    overrides["/admin/dash/generator/mail/deploy"] = deploy
+    page.get_by_role("button", name="Set up email", exact=True).click()
+    page.get_by_text("Not accepted by Z.ai for signups", exact=True).wait_for()
+    assert ("POST", "/admin/dash/generator/mail", {"domains": domains}) in calls
+    assert not warning.is_visible()
+
+
+def test_mail_setup_accepts_ir_lookalikes(dashboard):
+    page, overrides, _, calls = dashboard
+    mount(page, "generator/mail")
+    page.locator("#mail-new-domain").fill("example.ir.co")
+    assert not page.locator("#mail-domain-warning").inner_text()
+    overrides["/admin/dash/generator/mail/deploy"] = lambda route: route.fulfill(
+        json={"ok": True, "ready": True, "steps": []})
+    with page.expect_response("**/admin/dash/generator/mail/deploy"):
+        page.get_by_role("button", name="Set up email", exact=True).click()
+    assert page.locator("#mail-new-domain").input_value() == ""
+    assert ("POST", "/admin/dash/generator/mail", {"domains": ["example.ir.co"]}) in calls
+    assert ("POST", "/admin/dash/generator/mail/deploy") in [(c[0], c[1]) for c in calls]
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+def test_ready_email_setup_puts_domains_first_and_collapses_saved_credentials(dashboard, width):
+    page, _, defaults, _ = dashboard
+    page.set_viewport_size({"width": width, "height": 844})
+    domain = "mail.example.com"
+    defaults["/admin/dash/generator/mail"] = {
+        "domains": [domain], "active": domain, "domains_in_use": [domain],
+        "routing_done": [domain], "routing_in_use_done": True, "ready": True,
+        "inbox_url": "https://worker.example/inbox", "inbox_secret_set": True,
+        "inbox_ok": True, "cf_auth": "global", "cf_global_key_set": True,
+        "cf_email": "operator@example.ir",
+    }
+    mount(page, "generator/mail")
+    assert page.get_by_role("region", name="Verification inbox").get_by_text("Email ready").is_visible()
+    saved = page.get_by_role("region", name="Step 4, mail delivery")
+    assert saved.get_by_text(domain, exact=True).is_visible()
+    assert saved.get_by_text("Used for signups").is_visible()
+    assert not page.get_by_label("Cloudflare account email").is_visible()
+    page.get_by_role("textbox", name="Add signup domains", exact=True).fill("other.example.com")
+    assert page.get_by_role("button", name="Add and configure domains").is_visible()
+    page.locator(".mail-credentials > summary").click()
+    assert page.get_by_label("Cloudflare account email").input_value() == "operator@example.ir"
+    assert not page.locator("#mail-domain-warning").inner_text()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+@pytest.mark.parametrize("failure", ["mx", "routing", "network"])
+def test_failed_delivery_blocks_readiness_until_recheck_passes(dashboard, width, failure):
+    page, overrides, defaults, _ = dashboard
+    page.set_viewport_size({"width": width, "height": 844})
+    domain = "mail.example.com"
+    defaults["/admin/dash/generator/mail"] = {
+        "domains": [domain], "active": domain, "domains_in_use": [domain],
+        "routing_done": [domain], "routing_in_use_done": True, "ready": True,
+        "inbox_url": "https://worker.example/inbox", "inbox_secret_set": True,
+        "inbox_ok": True,
+    }
+    delivery_path = "/admin/dash/generator/mail/delivery"
+    if failure == "network":
+        overrides[delivery_path] = lambda route: route.fulfill(status=503)
+    else:
+        defaults[delivery_path] = {"ok": False, "error": "Delivery check failed",
+                                   "catch_all_ok": failure != "routing",
+                                   "mx": {"ok": failure != "mx"}}
+    mount(page, "generator/mail")
+    status = page.get_by_role("region", name="Verification inbox")
+    saved = page.get_by_role("region", name="Step 4, mail delivery")
+    assert status.get_by_text("Email ready", exact=True).is_visible()
+    saved.get_by_role("button", name="Check delivery").click()
+    status.get_by_text("Mail delivery needs attention", exact=True).wait_for()
+    assert saved.locator(".mail-step__head").get_by_text("Needs attention", exact=True).is_visible()
+    assert not status.get_by_text("Email ready", exact=True).count()
+    page.evaluate("view.refresh()")
+    assert status.get_by_text("Mail delivery needs attention", exact=True).is_visible()
+    overrides.pop(delivery_path, None)
+    defaults[delivery_path] = {"ok": True}
+    saved.get_by_role("button", name="Check delivery").click()
+    status.get_by_text("Email ready", exact=True).wait_for()
+    assert saved.locator(".mail-step__head").get_by_text("Done", exact=True).is_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_delivery_failure_for_unused_domain_keeps_active_domain_ready(dashboard):
+    page, _, defaults, _ = dashboard
+    active, unused = "active.example.com", "unused.example.com"
+    defaults["/admin/dash/generator/mail"] = {
+        "domains": [active, unused], "active": active, "domains_in_use": [active],
+        "routing_done": [active, unused], "routing_in_use_done": True, "ready": True,
+        "inbox_url": "https://worker.example/inbox", "inbox_secret_set": True,
+        "inbox_ok": True,
+    }
+    defaults["/admin/dash/generator/mail/delivery"] = {"ok": False, "error": "Unused domain missing MX"}
+    mount(page, "generator/mail")
+    saved = page.get_by_role("region", name="Step 4, mail delivery")
+    row = saved.locator(".stack--tight").filter(has=page.get_by_text(unused, exact=True)).last
+    row.get_by_role("button", name="Check delivery").click()
+    saved.get_by_text("Unused domain missing MX", exact=True).wait_for()
+    assert page.get_by_role("region", name="Verification inbox").get_by_text("Email ready", exact=True).is_visible()
+    assert saved.locator(".mail-step__head").get_by_text("Done", exact=True).is_visible()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+def test_mail_rotation_can_be_turned_off_with_one_domain_left(dashboard, width):
+    page, overrides, _, calls = dashboard
+    page.set_viewport_size({"width": width, "height": 844})
+    path = "/admin/dash/generator/mail"
+    domain = "mail.example.com"
+    config = {"domains": [domain], "active": domain, "domains_in_use": [domain],
+              "routing_done": [domain], "rotate": True}
+
+    def mail(route):
+        if route.request.method == "POST":
+            config.update(route.request.post_data_json)
+        route.fulfill(json=config)
+
+    overrides[path] = mail
+    mount(page, "generator/mail")
+    saved = page.get_by_role("region", name="Step 4, mail delivery")
+    rotate = saved.get_by_role("checkbox", name="Rotate signup domains")
+    assert rotate.is_checked()
+    assert saved.get_by_text("Only one domain is routed", exact=False).is_visible()
+    rotate.focus()
+    rotate.press("Space")
+    saved.get_by_text("Used for signups", exact=True).wait_for()
+    assert ("POST", path, {"rotate": False}) in calls
+    assert not rotate.is_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

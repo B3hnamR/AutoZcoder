@@ -104,6 +104,7 @@ def snapshot_path(directory: str | Path, name: str) -> Path:
 def parse_snapshot(path: Path) -> dict[str, str]:
     """Parse one snapshot file into a flat key -> value dict."""
     fields: dict[str, str] = {}
+    credential_conflict = False
     try:
         with snapshot_transaction(path.parent) as folder:
             path = snapshot_path(folder, path.name)
@@ -117,8 +118,64 @@ def parse_snapshot(path: Path) -> dict[str, str]:
             continue
         match = LINE.match(line)
         if match:
-            fields[match.group(1)] = match.group(2).strip()
+            key, value = match.group(1), match.group(2).strip()
+            if key in ("password", "account_id", "zcode_user_id") and key in fields and fields[key] != value:
+                # Conflicting owner or credential fields cannot select a password.
+                credential_conflict = True
+            fields[key] = value
+    if credential_conflict:
+        fields["password"] = ""
     return fields
+
+
+def usable_account_password(value: object) -> bool:
+    """Only saved, single-line credentials qualify for explicit disclosure."""
+    return (isinstance(value, str) and bool(value)
+            and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value)
+            and value.casefold() not in {
+                "manual-invite", "manual_invite", "unknown", "none", "null",
+                "n/a", "na", "unavailable", "placeholder", "<password>", "-",
+            })
+
+
+def resolve_account_passwords(directory: str | Path, accounts: list[Account]) -> dict[str, str]:
+    """Resolve passwords in one locked scan, exclusively for pooled owners.
+
+    Labels, filenames and Account.notes are never evidence of ownership. Any
+    conflicting saved passwords for one owner make that password unavailable.
+    """
+    owners = {account.id for account in accounts}
+    if not owners or not directory:
+        return {}
+    passwords: dict[str, str] = {}
+    conflicts: set[str] = set()
+    try:
+        with snapshot_transaction(directory) as folder:
+            for candidate in folder.iterdir():
+                if candidate.suffix.casefold() != ".txt":
+                    continue
+                try:
+                    path = snapshot_path(folder, candidate.name)
+                    if not path.is_file():
+                        continue
+                    fields = parse_snapshot(path)
+                    owner = snapshot_account_id(fields)
+                except (OSError, ValueError):
+                    continue
+                if owner not in owners:
+                    continue
+                if fields.get("zcode_user_id") and fields["zcode_user_id"] != owner:
+                    conflicts.add(owner)
+                    continue
+                password = fields.get("password")
+                if not usable_account_password(password):
+                    continue
+                if owner in passwords and passwords[owner] != password:
+                    conflicts.add(owner)
+                passwords[owner] = password
+    except (OSError, ValueError):
+        return {}
+    return {owner: password for owner, password in passwords.items() if owner not in conflicts}
 
 
 def token_issued_at(token: str) -> float:
@@ -311,7 +368,7 @@ def write_snapshot(path: Path, fields: dict[str, str]) -> None:
         "", "token_prefix", "expires_at", "expires_at_ms", "token_lifetime_s",
         "issuer", "client_id",
         "", "balance_micro", "balance_usd", "plan",
-        "", "access_token", "refresh_token",
+        "", "access_token", "refresh_token", "refresh_cookie",
     ]
     lines = ["# Zcode account snapshot"]
     for key in order:

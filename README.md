@@ -11,7 +11,7 @@ It exposes OpenAI- and Anthropic-compatible endpoints locally, pools multiple
 ZCode accounts behind one key, and can create new accounts for you on demand.
 Runs on **Windows (desktop exe)** and **Linux (headless VPS)**.
 
-**[Download latest](https://github.com/B3hnamR/AutoZcoder/releases/latest)** · [Release notes · 3.0.0](docs/releases/3.0.0.md) · [MIT license](LICENSE)
+**[Download latest](https://github.com/B3hnamR/AutoZcoder/releases/latest)** · [Release notes · 3.0.1](docs/releases/3.0.1.md) · [MIT license](LICENSE)
 
 [Quick start](#quick-start) · [Connect a client](#connect-a-client) · [Accounts](#adding-accounts) · [Features](#features) · [Documentation](#documentation) · [Security](#security-notes)
 
@@ -366,6 +366,46 @@ beside its script.
 - Model overload (`529 / code 1305`) retries before output with backoff + jitter.
 - Authenticated client/admin routes, per-install keys, redacted captures (off by default).
 - One-click Cloudflare worker deploy with automatic Node.js install.
+
+### GLM-5.4 reasoning controls
+
+In **Settings > GLM-5.4 Reasoning Controls**, optionally enable an effort ceiling.
+It applies to OpenAI and Anthropic requests without a restart: a High ceiling
+reduces Max to High and keeps Low unchanged. Requests without an effort use
+`models.default_effort`, capped at the selected ceiling, including native
+requests that already contain `thinking`. Disabled-thinking requests are mapped
+to enabled thinking with Low effort while this option is on; GLM-5.4 still thinks.
+
+**Previous-turn thinking** defaults to **Follow client/provider**, preserving
+`thinking.clear_thinking` when supplied. **Clear** sends `true`; **Preserve** sends
+`false`, overriding the client. Clearing may reduce reasoning continuity and
+cache reuse. The gateway forwards this setting; it does not remove historical
+thinking blocks or signatures, and provider behavior determines its effect.
+
+The independent **Discuss Before Diverging** switch adds previewable system
+guidance to limit speculative exploration and ask one clarification when a task
+has multiple plausible interpretations. It is advisory, may increase clarification
+questions, and does not enforce tool counts or time limits. No project `AGENTS.md`
+is written. The separate **Execution pacing** switch adds previewable guidance
+to act on sufficient evidence, reuse settled facts, limit repeated unsuccessful
+approaches, and stop when the deliverable is complete. It works independently
+of the effort controls and discussion switch. It is advisory, with no enforced
+timer, tool count, or guaranteed speedup. The Guide's **Reasoning and task pacing**
+chapter includes a copyable bounded-review prompt for large projects.
+
+All switches are off by default and affect GLM-5.4 only; Flash and
+the client tool workflow are unchanged. Configuration keys and values are shown
+in [`config.example.yaml`](config.example.yaml).
+
+### Copy a saved account password
+
+Accounts has a separate key-icon **Copy account password** action next to account
+sharing. It copies only the saved password, without displaying it. It requires
+admin access from the gateway computer, and is disabled when no password is
+available. New generated accounts retain the password in their private account
+snapshot. Imports and older snapshots without passwords remain unavailable;
+the gateway does not guess passwords or match signup records by email alone.
+Passwords are excluded from account lists and sharing exports.
 
 ### Bundled IP sources (generator)
 

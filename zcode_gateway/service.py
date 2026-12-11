@@ -21,7 +21,7 @@ from .zcode_protocol import MessageAccumulator, OpenAITranslator, usage_openai
 from .upstream import (build_headers, build_upstream_body, iter_sse_events, sse_frame,
                        parse_upstream_error, anthropic_error, openai_error, TransportError,
                        is_block_code, is_entitlement_code, client_not_supported, CLIENT_NOT_SUPPORTED_PARK_S,
-                       suspended_account, SUSPENDED_PARK_S,
+                       suspended_account,
                        REQUIRE_INCREMENTAL, StreamingRelayUnsupported)
 from .registry import model_caps
 
@@ -72,6 +72,8 @@ class StreamHandle:
     # used to retry a stream that died before any content reached the client
     reopen: object = None
     credentials: tuple | None = None
+    include_usage: bool = False
+    is_disconnected: object = None
 
 @dataclass
 class CallResult:
@@ -143,13 +145,19 @@ class ChatService:
         self.breaker.on_block = _on_edge_block
 
     def _build(self, payload, variant='anthropic', model=None):
-        caps = model_caps(self.registry.resolve(model or payload.get('model') or '')) \
-            if hasattr(self, 'registry') and self.registry is not None else None
-        return build_upstream_body(payload, variant, self.cfg.models.default_max_tokens,
+        resolved = model or (self.registry.resolve(payload.get('model') or '')
+                    if hasattr(self, 'registry') and self.registry is not None
+                    else model or payload.get('model') or '')
+        caps = model_caps(resolved) if hasattr(self, 'registry') and self.registry is not None else None
+        policy = getattr(self.cfg.models, 'glm54_reasoning', None)
+        policy = policy.model_dump() if policy is not None and resolved == 'GLM-5.4' else None
+        return build_upstream_body({**payload, 'model': resolved} if policy is not None else payload,
+                                   variant, self.cfg.models.default_max_tokens,
                                    anthropic_cache_control=self.cfg.upstream.anthropic_cache_control,
                                    model_caps=caps,
                                    default_effort=getattr(self.cfg.models, 'default_effort', 'high'),
-                                   harness=getattr(self.cfg.upstream, 'bootstrap_harness', True))
+                                   harness=getattr(self.cfg.upstream, 'bootstrap_harness', True),
+                                   glm54_reasoning=policy)
 
     async def _edge_probe(self):
         """Cheap GET against the upstream host for the breaker's prober.
@@ -204,10 +212,7 @@ class ChatService:
             # per account only spreads a pool-wide outage over 15 minutes of
             # misleading state. Park briefly and name the real cause instead.
             if suspended_account(message):
-                # Every model answers 3012 on a suspended account, so rest the
-                # whole account instead of one model lane.
-                await self.pool.cool(account, int(SUSPENDED_PARK_S),
-                                     reason='ACCOUNT_SUSPENDED',
+                await self.pool.kill(account, message, cause='account_suspended',
                                      expected_credentials=expected_credentials)
             elif client_not_supported(message):
                 await self.pool.cap_model(account, model,
@@ -324,10 +329,10 @@ class ChatService:
         return text
 
     @staticmethod
-    def _retryable(exc, *, early_sse_error=False) -> bool:
+    def _retryable(exc, *, sse_error=False) -> bool:
         return isinstance(exc, httpx.HTTPError) or (
             isinstance(exc, UpstreamFailure) and (
-                exc.code == 'truncated_stream' or (early_sse_error and (
+                exc.code == 'truncated_stream' or (sse_error and (
                     is_model_overload(exc.status, exc.code)
                     or exc.code in ('api_error', 'server_error', 'internal_server_error')))))
 
@@ -342,11 +347,11 @@ class ChatService:
                     ' - retrying transparently' if retry else '')
 
     async def _after_stream_failure(self, handle, exc, *, committed, events, retries_left,
-                                    early_sse_error=False):
+                                    sse_error=False):
         """Log a mid-stream failure; return a freshly opened handle when the
         failure is retryable and nothing has been sent to the client."""
         will_retry = (not committed) and retries_left > 0 and self._retryable(
-            exc, early_sse_error=early_sse_error)
+            exc, sse_error=sse_error)
         self._log_stream_failure(handle, exc, committed=committed, events=events, retry=will_retry)
         if not will_retry:
             return None
@@ -361,7 +366,7 @@ class ChatService:
                                    exc.retry_after)
         else:
             delay = 0.15
-        await asyncio.sleep(delay)
+        await wait_for_retry(delay, handle.is_disconnected)
         try:
             return await reopen()
         except asyncio.CancelledError:
@@ -377,6 +382,10 @@ class ChatService:
         handle = await self._open_stream(payload, model=model, variant=variant, dialect=dialect,
                                          client_key=client_key, is_disconnected=is_disconnected,
                                          tried=tried)
+        handle.is_disconnected = is_disconnected
+        stream_options = snapshot.get('stream_options')
+        handle.include_usage = (dialect == 'openai' and isinstance(stream_options, dict)
+                                and stream_options.get('include_usage') is True)
 
         async def reopen():
             # Rotate away from the account that just failed even though the
@@ -409,6 +418,7 @@ class ChatService:
                 fallback_status = exc.status in (402, 403, 429)
                 if not (fallback_status or is_entitlement_code(exc.code) or exc.code in (
                         '11113', '1005', 'rate_limit_error', 'RATE_LIMITED', 'MODEL_CAPPED', 'MODEL_PARKED',
+                                     'MODEL_INELIGIBLE',
                                     'INFERENCE_CAP_ERROR', 'ENTITLEMENT_ERROR',
                                     'UNUSUAL_ACTIVITY', '3012', '405', 'HTTP_405',
                                     'GEO_BLOCKED', 'HTTP_451', 'http_451')):
@@ -490,7 +500,7 @@ class ChatService:
                                                       affinity_key=affinity_key)
             if account is None:
                 if last: raise last
-                reason = await self.pool.unavailable_reason(model)
+                reason = await self.pool.unavailable_reason(model, only_id=target_account)
                 if reason:
                     raise UpstreamFailure(reason['status'], reason['code'], reason['message'],
                                           reason.get('release_at'), reason.get('release_in_s'))
@@ -678,7 +688,7 @@ class ChatService:
 
     async def stream_from(self, handle, *, model, dialect='openai', client_key='anonymous', anthropic=False):
         model = handle.body['model']
-        translator = OpenAITranslator(model)
+        translator = OpenAITranslator(model, include_usage=handle.include_usage)
         usage, stopped, status = {}, False, 200
         captured = deque()
         capture_size = 0
@@ -737,11 +747,12 @@ class ChatService:
                             for held in prelude:
                                 for out in emit(held): yield out
                             prelude.clear()
-                        for out in emit(event): yield out
                         if kind == 'message_stop':
                             stopped = True
-                            if not anthropic: yield b'data: [DONE]\n\n'
                             await self.pool.on_success(handle.account, expected_credentials=handle.credentials)
+                        for out in emit(event): yield out
+                        if stopped:
+                            if not anthropic: yield b'data: [DONE]\n\n'
                             break
                     if not stopped:
                         raise UpstreamFailure(502, 'truncated_stream', 'ZCode stream ended before message_stop')
@@ -749,7 +760,7 @@ class ChatService:
                 except (httpx.HTTPError, ValueError, KeyError, UpstreamFailure) as exc:
                     fresh = await self._after_stream_failure(
                         handle, exc, committed=committed, events=seen, retries_left=retries_left,
-                        early_sse_error=exc is early_error)
+                        sse_error=exc is early_error)
                     if fresh is None:
                         if exc is early_error:
                             await self._apply_error(handle.account, model, exc.status, exc.code,
@@ -765,7 +776,7 @@ class ChatService:
                     old, handle = handle, fresh
                     await self._close(old)
                     model = handle.body['model']
-                    translator = OpenAITranslator(model)
+                    translator = OpenAITranslator(model, include_usage=handle.include_usage)
                     usage, captured, capture_size, prelude, seen = {}, deque(), 0, [], 0
                     status = 200
         except asyncio.CancelledError:
@@ -793,8 +804,9 @@ class ChatService:
             if fresh is not None:
                 handle, fresh = fresh, None
             model = handle.body['model']
-            accumulator, translator, chunks = MessageAccumulator(), OpenAITranslator(model), []
+            accumulator, translator, chunks = MessageAccumulator(), OpenAITranslator(model, include_usage=True), []
             status, seen = 200, 0
+            sse_failure = None
             try:
                 accumulator.feed(handle.first)
                 if dialect != 'anthropic': chunks.extend(sse_frame(c) for c in translator.feed(handle.first))
@@ -805,9 +817,9 @@ class ChatService:
                         code = str(info.get('code') or info.get('type') or 'api_error')
                         status = _sse_error_status(code)
                         message = info.get('message', 'ZCode stream failed')
-                        await self._apply_error(handle.account, model, status, code, message,
-                                                expected_credentials=handle.credentials)
-                        raise UpstreamFailure(status, code, message)
+                        sse_failure = UpstreamFailure(status, code, message,
+                            retry_after=retry_after_seconds(handle.resp.headers))
+                        raise sse_failure
                     accumulator.feed(event)
                     if dialect != 'anthropic': chunks.extend(sse_frame(c) for c in translator.feed(event))
                     if event.get('type') == 'message_stop': break
@@ -824,11 +836,16 @@ class ChatService:
                 self._record(handle.account, handle.headers, handle.body, exc.status, handle.resp.headers,
                              json.dumps({'error': exc.message}), (time.time() - handle.started)*1000,
                              client_key, dialect, model, accumulator.message.get('usage') or {})
-                # non-streaming: nothing has reached the client, so a cut or
-                # truncated stream is retried whatever it had produced so far
+                # Nothing has reached the client, so a transient error can
+                # discard and retry the whole buffered attempt.
                 fresh = await self._after_stream_failure(
-                    handle, exc, committed=False, events=seen, retries_left=retries_left)
+                    handle, exc, committed=False, events=seen, retries_left=retries_left,
+                    sse_error=exc is sse_failure)
                 if fresh is None:
+                    if exc is sse_failure:
+                        await self._apply_error(handle.account, model, exc.status, exc.code,
+                                                exc.message, handle.resp.headers,
+                                                expected_credentials=handle.credentials)
                     raise
                 retries_left -= 1
             except (httpx.HTTPError, ValueError, KeyError) as exc:

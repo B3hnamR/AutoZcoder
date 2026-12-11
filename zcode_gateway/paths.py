@@ -88,7 +88,14 @@ def find_accounts_dir() -> Path:
 # Written on first launch when no config.yaml is present. This is what lets
 # a lone binary work with nothing alongside it. Keys are per-install random,
 # never a shared hardcoded default.
-DEFAULT_CONFIG_YAML = 'server:\n  host: 127.0.0.1\n  port: 8788\n  require_client_key: true\n  admin_key: gw-admin-local\n  client_keys:\n    - key: gw-local-1\n      name: local\nupstream:\n  base_url: https://zcode.z.ai/api/v1\n  chat_path: /zcode-plan/anthropic/v1/messages\n  timeout_connect: 15\n  timeout_read: 600\n  max_attempts: 3\npool:\n  strategy: round_robin\n  cooldown_seconds: 30\n  max_in_flight_per_account: 4\n  acquire_wait_seconds: 5\n  conversation_affinity_seconds: 600\n  balance_poll_seconds: 60\naccounts:\n  source: accounts_dir\n  providers_json: "~/.zcode/v2/credentials.json"\n  dir: ./accounts\n  pool_file: ./pool.json\nmodels:\n  aliases:\n    glm-5.4: GLM-5.4\n    glm-5.3-flash: GLM-5.3-Flash\n  default: GLM-5.3-Flash\n  default_anthropic: GLM-5.4\n  default_max_tokens: 128000\n  default_effort: high\n  pacing:\n    enabled: true\n    min_gap_ms: 150\n    max_gap_ms: 400\n  auto_free_fallback:\n    enabled: false\n    chain: [GLM-5.4, GLM-5.3-Flash]\nlogging:\n  level: INFO\n  capture: false\n  capture_dir: ./logs\nstore:\n  sqlite_path: ./gateway.db\nupdate:\n  enabled: false\n  repo: B3hnamR/AutoZcoder\ngenerator:\n  enabled: false\n  zcodeauto_dir: ""\n  python_exe: ""\n  captcha: "manual"\n  headless: false\n  claim: true\n  invite_code: "MT9GNDQ8"\n  captcha_tickets: 0\n  captcha_ticket_ttl_seconds: 75\n  socks_only: true\n  proxy_types: "socks"\nclaims:\n  daily_enabled: false\n  daily_time: "19:02"\n  daily_utc_offset_hours: 8\n  daily_mode: direct\n  campaign_utc_offset_hours: 8\n  campaign_gate: true\n'
+DEFAULT_CONFIG_YAML = 'server:\n  host: 127.0.0.1\n  port: 8788\n  require_client_key: true\n  admin_key: gw-admin-local\n  client_keys:\n    - key: gw-local-1\n      name: local\nupstream:\n  base_url: https://zcode.z.ai/api/v1\n  chat_path: /zcode-plan/anthropic/v1/messages\n  timeout_connect: 15\n  timeout_read: 120\n  max_attempts: 3\npool:\n  strategy: round_robin\n  cooldown_seconds: 30\n  max_in_flight_per_account: 4\n  acquire_wait_seconds: 5\n  conversation_affinity_seconds: 600\n  balance_poll_seconds: 60\naccounts:\n  source: accounts_dir\n  providers_json: "~/.zcode/v2/credentials.json"\n  dir: ./accounts\n  pool_file: ./pool.json\nmodels:\n  aliases:\n    glm-5.4: GLM-5.4\n    glm-5.3-flash: GLM-5.3-Flash\n  default: GLM-5.3-Flash\n  default_anthropic: GLM-5.4\n  default_max_tokens: 128000\n  default_effort: high\n  pacing:\n    enabled: true\n    min_gap_ms: 150\n    max_gap_ms: 400\n  auto_free_fallback:\n    enabled: false\n    chain: [GLM-5.4, GLM-5.3-Flash]\nlogging:\n  level: INFO\n  capture: false\n  capture_dir: ./logs\nstore:\n  sqlite_path: ./gateway.db\nupdate:\n  enabled: false\n  repo: B3hnamR/AutoZcoder\ngenerator:\n  enabled: false\n  zcodeauto_dir: ""\n  python_exe: ""\n  captcha: "manual"\n  headless: false\n  claim: true\n  invite_code: "MT9GNDQ8"\n  captcha_tickets: 0\n  captcha_ticket_ttl_seconds: 75\n  socks_only: true\n  proxy_types: "socks"\nclaims:\n  daily_enabled: false\n  daily_time: "19:02"\n  daily_utc_offset_hours: 8\n  daily_mode: direct\n  campaign_utc_offset_hours: 8\n  campaign_gate: true\n'
+
+
+DEFAULT_CONFIG_YAML = DEFAULT_CONFIG_YAML.replace(
+    "  default_effort: high\n",
+    "  default_effort: high\n  glm54_reasoning:\n    enabled: false\n"
+    "    max_effort: high\n    thinking_history: follow_client\n"
+    "    discuss_before_diverging: false\n    execution_pacing: false\n")
 
 
 def default_config_yaml() -> str:
@@ -162,15 +169,27 @@ def bootstrap_config() -> Path:
 # wrong when the exe later runs elevated / as another session.)
 ZCODE_PROVIDERS: Path | None = None
 ZCODE_GLOBAL: Path | None = None
+DEFAULT_ZCODE_PROVIDERS = "~/.zcode/v2/credentials.json"
+
+
+def zcode_data_dir() -> Path:
+    """Locate the desktop data tree using the bridge's environment precedence."""
+    home = os.environ.get("ZCODE_HOME", "").strip()
+    if home:
+        return Path(home).expanduser().absolute()
+    base = os.environ.get("ZCODE_DATA_BASE_DIR", "").strip()
+    if base:
+        return Path(base).expanduser().absolute() / ".zcode"
+    return Path.home() / ".zcode"
 
 
 def _zcode_global() -> Path:
     if ZCODE_GLOBAL is not None:
         return ZCODE_GLOBAL
-    return Path(os.path.expanduser("~/.zcode/data/globalState.json"))
+    return zcode_data_dir() / "data" / "globalState.json"
 
 
 def _zcode_providers() -> Path:
     if ZCODE_PROVIDERS is not None:
         return ZCODE_PROVIDERS
-    return Path(os.path.expanduser("~/.zcode/v2/credentials.json"))
+    return zcode_data_dir() / "v2" / "credentials.json"

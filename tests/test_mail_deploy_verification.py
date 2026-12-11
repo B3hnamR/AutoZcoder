@@ -250,8 +250,12 @@ def test_manual_check_invalidates_before_unexpected_failure(tmp_path, monkeypatc
     mgr.set_mail_config(inbox_url=URL)
 
 
-@pytest.mark.parametrize("returncode,expected", [(0, True), (1, False)])
-def test_secret_upload_exact_input_and_exit_contract(tmp_path, monkeypatch, returncode, expected):
+@pytest.mark.parametrize("mode,returncode,expected", [
+    ("success", 0, True), ("failure", 1, False), ("retry", 0, True),
+    ("cancel_upload", 0, False), ("cancel_after_upload", 0, False),
+    ("cancel_verify", 0, False),
+])
+def test_secret_upload_exact_input_and_exit_contract(tmp_path, monkeypatch, mode, returncode, expected):
     mgr = manager(tmp_path)
     worker = tmp_path / "worker"
     worker.mkdir()
@@ -260,6 +264,13 @@ def test_secret_upload_exact_input_and_exit_contract(tmp_path, monkeypatch, retu
     monkeypatch.setattr(mgr, "export_worker", lambda: {"ok": True, "path": str(worker)})
     monkeypatch.setattr(mgr, "_full_env", lambda: {})
     monkeypatch.setattr(mgr, "set_cf_credentials", lambda *args: "")
+    mgr.mail_cfg["domains"] = ["example.test"]
+    monkeypatch.setattr(mgr, "_cf_has_auth", lambda: True)
+    monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "a" * 32)
+    routed = []
+    monkeypatch.setattr(mgr, "auto_route_all", lambda progress: routed.append(True) or [])
+    killed = []
+    monkeypatch.setattr(generator, "_kill_process_tree", lambda proc: killed.append(proc))
 
     def run(args, **kwargs):
         command = args[args.index("wrangler") + 1:]
@@ -278,9 +289,21 @@ def test_secret_upload_exact_input_and_exit_contract(tmp_path, monkeypatch, retu
             assert args.index("wrangler") > 0
             assert args[args.index("wrangler") + 1:] == ["secret", "put", "INBOX_SECRET"]
             self.returncode = returncode
+            self.calls = 0
 
-        def communicate(self, *, input, timeout):
-            assert input == DUMMY and timeout == 180
+        def communicate(self, *, input=None, timeout):
+            self.calls += 1
+            if timeout == 5:
+                assert mode == "cancel_upload" and input is None
+                return "", None
+            assert 0 < timeout <= 0.5
+            assert input == (DUMMY if self.calls == 1 else None)
+            if mode in ("retry", "cancel_upload") and self.calls == 1:
+                if mode == "cancel_upload":
+                    assert mgr.cancel_deploy()["ok"]
+                raise subprocess.TimeoutExpired("secret", timeout)
+            if mode == "cancel_after_upload":
+                assert mgr.cancel_deploy()["ok"]
             # Neither successful prose on failure nor absent prose on success
             # changes the process exit-status contract.
             return ("" if returncode == 0 else "Success! " + DUMMY), None
@@ -291,12 +314,20 @@ def test_secret_upload_exact_input_and_exit_contract(tmp_path, monkeypatch, retu
 
     def verify(url, secret):
         checked.append((url, secret))
+        if mode == "cancel_verify":
+            assert mgr.cancel_deploy()["ok"]
         return {"ok": True, "status": 200}
 
     monkeypatch.setattr(mgr, "_verify_inbox", verify)
     result = mgr.deploy_worker()
     assert result["ok"] is expected
-    assert checked == ([(URL, DUMMY)] if expected else [])
+    assert checked == ([(URL, DUMMY)] if expected or mode == "cancel_verify" else [])
+    assert bool(routed) is expected
+    assert bool(killed) is (mode == "cancel_upload")
+    assert result.get("cancelled", False) is mode.startswith("cancel_")
+    if mode.startswith("cancel_"):
+        assert mgr.mail_cfg["inbox_ok"] is False
+        assert mgr.deploy_progress()["running"] is False
     assert DUMMY not in str(result)
 
 
@@ -310,6 +341,9 @@ def test_manual_endpoint_uses_threaded_shared_verifier(monkeypatch):
         return {"ok": False, "status": 401, "error": "fixture"}
 
     monkeypatch.setattr(api_dash, "_generator", lambda request: SimpleNamespace(test_inbox=test_inbox))
-    result = asyncio.run(api_dash.generator_mail_test(None, "dummy-admin"))
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
+    result = asyncio.run(api_dash.generator_mail_test(request, "dummy-admin"))
+    assert request.app.state.inbox_checks == 0
+    assert request.app.state.activity_outcomes["inbox"][1] is False
     assert result["status"] == 401
     assert called and called[0] != threading.current_thread().name

@@ -8,6 +8,7 @@ import * as theme from "./core/theme.js";
 import * as caps from "./core/caps.js";
 import * as updates from "./core/updates.js";
 import * as notifications from "./core/notifications.js";
+import * as activity from "./core/activity.js";
 import { ICONS } from "./core/icons.js";
 
 // True once a key has been accepted. Guards the auth handler so the probe at
@@ -90,6 +91,8 @@ function markActive(name) {
 }
 
 const closeNav = () => {
+  const wasOpen = $("#app").classList.contains("is-nav-open");
+  if (wasOpen && document.activeElement?.closest(".sidebar")) $("#nav-toggle").focus();
   $("#app").classList.remove("is-nav-open");
   $("#nav-toggle").setAttribute("aria-expanded", "false");
 };
@@ -231,6 +234,7 @@ let appStarted = false;
 async function startApp() {
   paintStatus(true);
   if (appStarted) {
+    activity.start();
     paintChips();
     notifications.poll();
     router.refresh();
@@ -245,6 +249,7 @@ async function startApp() {
   fill($("#btn-update"), [icon(ICONS.download), $("#btn-update").firstElementChild]);
   notifications.init($("#btn-notify"), $("#notify-dot"));
   updates.init($("#btn-update"));
+  activity.start();
 
   paintChips();
   setInterval(paintChips, 10000);
@@ -281,6 +286,7 @@ async function main() {
   onApi("auth", () => {
     if (!signedIn) return;
     signedIn = false;
+    activity.stop();
     showLogin("The admin key was rejected. Enter it again.");
   });
 
